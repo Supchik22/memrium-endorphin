@@ -1,0 +1,15 @@
+[package]
+name = "memrium-player"
+version = "0.1.0"
+edition = "2021"
+description = "A media player on libmpv with a cassette and a vinyl-record look."
+license = "MIT"
+repository = "https://github.com/Supchik22/memrium-player"
+
+[[bin]]
+name = "memrium_player"
+path = "src/main.rs"
+
+[dependencies]
+chebrium = { git = "https://github.com/Supchik22/chebrium" }
+libloading = "0.8"
