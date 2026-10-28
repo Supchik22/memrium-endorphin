@@ -685,7 +685,7 @@ impl App for Player {
 
         // ---- the pointer on the picture: click pauses, double click toggles fullscreen, the wheel changes the volume
         let over_list = list_open > 0.05 && ui.mouse[0] > vw;
-        let bar_zone = [0.0, h - 128.0, vw, 128.0];
+        let bar_zone = [0.0, h - 146.0, vw, 146.0];
         let controls_on = !self.playing_media() || self.paused || self.last_move.elapsed() < IDLE || self.seeking.is_some() || self.vol_drag;
         let ui_a = ui.ease(K_UI, if controls_on { 1.0 } else { 0.0 }, 9.0);
         let over_bar = ui_a > 0.3 && inside(ui.mouse, bar_zone);
@@ -711,7 +711,7 @@ impl App for Player {
             // thin steps of whole pixels that get darker towards the edge, so they read as a smooth gradient
             for i in 0..25 {
                 let t = i as f32 / 24.0;
-                ui.fill([0.0, (h - 150.0).round() + 6.0 * i as f32, vw, 6.0], 0.0, [0.0; 3], 0.74 * t * t * ui_a);
+                ui.fill([0.0, (h - 168.0).round() + 6.0 * i as f32, vw, 6.0], 0.0, [0.0; 3], 0.74 * t * t * ui_a);
             }
             for i in 0..10 {
                 let t = 1.0 - i as f32 / 10.0;
@@ -725,10 +725,10 @@ impl App for Player {
                 ui.text_raw(if mac { vw - 22.0 } else { vw - 170.0 }, 30.0, &format!("{} / {}", self.plpos + 1, self.playlist.len()), 13.0, false, [1.0; 3], 0.7 * ui_a, Align::Right);
             }
 
-            self.seek_row(ui, 24.0, vw - 24.0, h - 78.0, ui_a);
+            self.seek_row(ui, 24.0, vw - 24.0, h - 96.0, ui_a);
 
-            // buttons, on a pill of glass
-            let cy = h - 34.0;
+            // buttons, on a pill of glass that floats a little above the bottom edge, over the picture
+            let cy = h - 52.0;
             ui.glass([14.0, cy - 28.0, vw - 28.0, 56.0], 28.0, ui_a);
             if icon_button(ui, 40.0, cy, "skip-back", 20.0, ui_a, false) {
                 self.cmd(&["playlist-prev"]);
