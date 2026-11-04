@@ -332,32 +332,7 @@ impl Player {
             }
             self.muted = !self.muted;
         }
-        let vbar = [x + 40.0, cy - 2.5, 96.0, 5.0];
-        let vhot = [vbar[0] - 6.0, cy - 14.0, vbar[2] + 12.0, 28.0];
-        let vgrown = ui.ease(K_VOL + 20, if ui.hit(vhot) || self.vol_drag { 1.0 } else { 0.0 }, 18.0);
-        let shown = if self.muted { 0.0 } else { (self.volume / 130.0) as f32 };
-        let (at, down) = track(ui, vbar, vhot, shown, vgrown, 1.0, [1.0; 3]);
-        if down {
-            self.vol_drag = true;
-        }
-        if self.vol_drag {
-            if ui.held {
-                let v = (at as f64 * 130.0 / 5.0).round() * 5.0;
-                if (v - self.volume).abs() > 0.1 {
-                    if let Some(m) = &self.mpv {
-                        m.set_f64("volume", v);
-                        m.set_bool("mute", false);
-                    }
-                    self.volume = v;
-                    self.muted = false;
-                }
-            } else {
-                self.vol_drag = false;
-            }
-        }
-        if vgrown > 0.05 {
-            ui.fill([vbar[0] + vbar[2] * shown - 6.0, cy - 6.0, 12.0, 12.0], 6.0, [1.0; 3], vgrown);
-        }
+        self.volume_bar(ui, [x + 40.0, cy - 2.5, 96.0, 5.0], 1.0);
     }
 }
 

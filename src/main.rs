@@ -21,6 +21,7 @@ use chebrium::input::{Key, KeyMods};
 use chebrium::picture::Pic;
 use chebrium::style::Style;
 use chebrium::ui::{inside, Ui};
+use chebrium::widgets::{self, fit, round_button, seek_bar, Round};
 use mpv::{Event, Mpv};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,8 +30,6 @@ use std::time::{Duration, Instant};
 const K_UI: u64 = 80_000;
 const K_LIST: u64 = 80_001;
 const K_TOAST: u64 = 80_002;
-const K_SEEK: u64 = 80_003;
-const K_LIST_SCROLL: u64 = 80_004;
 const K_VOL: u64 = 80_005;
 const IDLE: Duration = Duration::from_millis(2600);
 const LIST_W: f32 = 330.0;
@@ -327,42 +326,51 @@ impl Player {
     /// The seek line with the two times at its ends, between `left` and `right`, its middle at height `seek_y`.
     fn seek_row(&mut self, ui: &mut Ui<'_>, left: f32, right: f32, seek_y: f32, ui_a: f32) {
         let bar = [left + 68.0, seek_y - 3.0, right - left - 136.0, 6.0];
-        let hot = [bar[0] - 8.0, seek_y - 14.0, bar[2] + 16.0, 28.0];
-        let hover = ui.hit(hot) && ui_a > 0.3;
-        let grown = ui.ease(K_SEEK, if hover || self.seeking.is_some() { 1.0 } else { 0.0 }, 18.0);
         let shown_pos = self.seeking.map(|f| f * self.dur).unwrap_or(self.pos);
-        let frac = if self.dur > 0.0 { (shown_pos / self.dur) as f32 } else { 0.0 };
-        let (at, down) = track(ui, bar, hot, frac, grown, ui_a, ui.accent);
+        let mut frac = if self.dur > 0.0 { (shown_pos / self.dur) as f32 } else { 0.0 };
+        let seek = seek_bar(ui, bar, &mut frac, ui_a, None);
         if self.dur > 0.0 {
-            if down {
-                self.seeking = Some(at as f64);
-            }
-            if let Some(f) = self.seeking {
-                if ui.held {
-                    self.seeking = Some(at as f64);
-                    // follow the pointer while it is dragged, but not on every frame
-                    if self.last_seek.elapsed() > Duration::from_millis(90) {
-                        self.last_seek = Instant::now();
-                        self.cmd(&["seek", &format!("{:.3}", at as f64 * self.dur), "absolute+keyframes"]);
-                    }
-                } else {
-                    self.cmd(&["seek", &format!("{:.3}", f * self.dur), "absolute+exact"]);
-                    self.seeking = None;
+            if seek.dragging {
+                self.seeking = Some(frac as f64);
+                // follow the pointer while it is dragged, but not on every frame
+                if self.last_seek.elapsed() > Duration::from_millis(90) {
+                    self.last_seek = Instant::now();
+                    self.cmd(&["seek", &format!("{:.3}", frac as f64 * self.dur), "absolute+keyframes"]);
                 }
+            } else if let Some(f) = self.seeking.take() {
+                // let go: the exact place
+                self.cmd(&["seek", &format!("{:.3}", f * self.dur), "absolute+exact"]);
             }
-            let kx = bar[0] + bar[2] * frac.clamp(0.0, 1.0);
-            if grown > 0.05 {
-                ui.fill([kx - 7.0, seek_y - 7.0, 14.0, 14.0], 7.0, [1.0; 3], grown * ui_a);
+            if seek.hover || seek.dragging {
+                let tip = fmt_time(seek.at as f64 * self.dur);
+                let tx = ui.mouse[0].clamp(bar[0] + 4.0, bar[0] + bar[2] - 4.0);
+                ui.glass([tx - 28.0, seek_y - 40.0, 56.0, 24.0], 8.0, ui_a);
+                ui.text_raw(tx, seek_y - 23.0, &tip, 12.0, true, [1.0; 3], ui_a, Align::Center);
             }
-            if hover || self.seeking.is_some() {
-                let tip = fmt_time(at as f64 * self.dur);
-                ui.glass([ui.mouse[0].clamp(bar[0] + 4.0, bar[0] + bar[2] - 4.0) - 28.0, seek_y - 40.0, 56.0, 24.0], 8.0, ui_a);
-                ui.text_raw(ui.mouse[0].clamp(bar[0] + 4.0, bar[0] + bar[2] - 4.0), seek_y - 23.0, &tip, 12.0, true, [1.0; 3], ui_a, Align::Center);
-            }
+        } else {
+            self.seeking = None;
         }
         ui.text_raw(left, seek_y + 4.5, &fmt_time(shown_pos), 12.5, false, [1.0; 3], 0.9 * ui_a, Align::Left);
         let total = if self.dur > 0.0 { fmt_time(self.dur) } else { tr("LIVE").into_owned() };
         ui.text_raw(right, seek_y + 4.5, &total, 12.5, false, [1.0; 3], 0.9 * ui_a, Align::Right);
+    }
+
+    /// The volume as a bar (0..130 %, in steps of 5): `vol_drag` says it is held, so the controls stay up meanwhile.
+    fn volume_bar(&mut self, ui: &mut Ui<'_>, bar: [f32; 4], alpha: f32) {
+        let mut v = if self.muted { 0.0 } else { (self.volume / 130.0) as f32 };
+        let seek = seek_bar(ui, bar, &mut v, alpha, Some([1.0; 3]));
+        self.vol_drag = seek.dragging;
+        if seek.dragging {
+            let v = (v as f64 * 130.0 / 5.0).round() * 5.0;
+            if (v - self.volume).abs() > 0.1 || self.muted {
+                if let Some(m) = &self.mpv {
+                    m.set_f64("volume", v);
+                    m.set_bool("mute", false);
+                }
+                self.volume = v;
+                self.muted = false;
+            }
+        }
     }
 
     fn toggle_pause(&mut self) {
@@ -434,38 +442,9 @@ impl Player {
     }
 }
 
+/// A round white button over the picture; `size` is the glyph's, `on` puts it on the accent.
 fn icon_button(ui: &mut Ui<'_>, cx: f32, cy: f32, icon: &str, size: f32, alpha: f32, on: bool) -> bool {
-    let r = [cx - 19.0, cy - 19.0, 38.0, 38.0];
-    let hov = alpha > 0.3 && ui.hit(r);
-    let key = ui.id() * 64;
-    let wash = ui.ease(key, if hov { 1.0 } else { 0.0 }, 22.0);
-    ui.fill(r, 19.0, if on { ui.accent } else { [1.0; 3] }, (if on { 0.30 } else { 0.0 } + 0.14 * wash) * alpha);
-    ui.glyph(cx, cy, size, icon, if on { [1.0; 3] } else { [1.0; 3] }, (0.78 + 0.22 * wash) * alpha);
-    ui.click && hov && alpha > 0.3
-}
-
-/// A horizontal track you can press and drag; returns the position 0..1 while it is being used.
-fn track(ui: &mut Ui<'_>, r: [f32; 4], hot: [f32; 4], value: f32, grown: f32, alpha: f32, fill: [f32; 3]) -> (f32, bool) {
-    let h = r[3] + 4.0 * grown;
-    let y = r[1] + r[3] / 2.0 - h / 2.0;
-    ui.fill([r[0], y, r[2], h], h / 2.0, [1.0; 3], 0.24 * alpha);
-    let fw = (r[2] * value.clamp(0.0, 1.0)).max(0.0);
-    if fw > 0.5 {
-        ui.fill([r[0], y, fw, h], h / 2.0, fill, 0.98 * alpha);
-    }
-    let down = ui.click && ui.hit(hot) && alpha > 0.3;
-    (((ui.mouse[0] - r[0]) / r[2]).clamp(0.0, 1.0), down)
-}
-
-fn fit(ui: &mut Ui<'_>, text: &str, size: f32, bold: bool, max: f32) -> String {
-    if ui.measure_raw(text, size, bold) <= max {
-        return text.to_string();
-    }
-    let mut s = text.to_string();
-    while !s.is_empty() && ui.measure_raw(&format!("{s}…"), size, bold) > max {
-        s.pop();
-    }
-    format!("{s}…")
+    round_button(ui, cx, cy, icon, Round::light(38.0).glyph(size).alpha(alpha).on(on))
 }
 
 impl App for Player {
@@ -697,12 +676,10 @@ impl App for Player {
                 self.toggle_pause();
             }
         }
-        if ui.scroll != 0.0 && self.mpv.is_some() {
-            if over_list {
-                self.list_target = (self.list_target + ui.scroll).max(0.0);
-            } else {
-                self.set_volume(self.volume - ui.scroll as f64 / 40.0 * 5.0);
-            }
+        // (over the playlist the wheel scrolls it: its scroll area takes it)
+        if ui.scroll != 0.0 && self.mpv.is_some() && !over_list {
+            self.set_volume(self.volume - ui.scroll as f64 / 40.0 * 5.0);
+            ui.scroll = 0.0;
         }
 
         // ---- the controls
@@ -754,32 +731,7 @@ impl App for Player {
                 self.muted = !self.muted;
             }
             let vbar = [212.0, cy - 2.5, 96.0, 5.0];
-            let vhot = [vbar[0] - 6.0, cy - 14.0, vbar[2] + 12.0, 28.0];
-            let vgrown = ui.ease(K_VOL, if ui.hit(vhot) || self.vol_drag { 1.0 } else { 0.0 }, 18.0);
-            let shown_vol = if self.muted { 0.0 } else { (self.volume / 130.0) as f32 };
-            let (vat, vdown) = track(ui, vbar, vhot, shown_vol, vgrown, ui_a, [1.0; 3]);
-            if vdown {
-                self.vol_drag = true;
-            }
-            if self.vol_drag {
-                if ui.held {
-                    let v = (vat as f64 * 130.0 / 5.0).round() * 5.0;
-                    if (v - self.volume).abs() > 0.1 {
-                        if let Some(m) = &self.mpv {
-                            m.set_f64("volume", v);
-                            m.set_bool("mute", false);
-                        }
-                        self.volume = v;
-                        self.muted = false;
-                    }
-                } else {
-                    self.vol_drag = false;
-                }
-            }
-            if vgrown > 0.05 {
-                let kx = vbar[0] + vbar[2] * shown_vol;
-                ui.fill([kx - 6.0, cy - 6.0, 12.0, 12.0], 6.0, [1.0; 3], vgrown * ui_a);
-            }
+            self.volume_bar(ui, vbar, ui_a);
             ui.text_raw(vbar[0] + vbar[2] + 26.0, cy + 4.5, &format!("{:.0}%", if self.muted { 0.0 } else { self.volume }), 12.0, false, [1.0; 3], 0.7 * ui_a, Align::Left);
             // the title between the two groups, when there is room
             // the right-hand group, from the edge inwards
@@ -855,14 +807,7 @@ impl App for Player {
                     ("Dropped", trf("{} frames", &[g("frame-drop-count")])),
                     ("Display", format!("{}×{} px, {:.0}% quality, {:.1} ms a frame", self.view.0, self.view.1, self.render_scale * 100.0, self.render_ms)),
                 ];
-                let pw = 380.0;
-                ui.glass([18.0, 56.0, pw, 20.0 + lines.len() as f32 * 24.0], 14.0, 1.15);
-                for (i, (k, v)) in lines.iter().enumerate() {
-                    let y = 82.0 + i as f32 * 24.0;
-                    ui.text(34.0, y, k, 12.0, true, [1.0; 3], 0.5, Align::Left);
-                    let v = fit(ui, v, 12.0, false, pw - 100.0);
-                    ui.text_raw(106.0, y, &v, 12.0, false, [1.0; 3], 0.92, Align::Left);
-                }
+                widgets::facts_panel(ui, 18.0, 56.0, 380.0, &lines);
             }
         }
 
@@ -874,26 +819,14 @@ impl App for Player {
             ui.text(px + 20.0, 34.0, "Playlist", 15.0, true, [1.0; 3], 0.95, Align::Left);
             ui.text_raw(px + LIST_W - 150.0, 34.0, &format!("{}", self.playlist.len()), 13.0, false, [1.0; 3], 0.5, Align::Right);
             let row_h = 38.0;
-            let area = [px, 52.0, LIST_W, h - 52.0];
-            let max = (self.playlist.len() as f32 * row_h - area[3] + 12.0).max(0.0);
-            self.list_target = self.list_target.clamp(0.0, max);
-            let sc = ui.ease(K_LIST_SCROLL, self.list_target, 16.0);
-            let first = (sc / row_h).floor().max(0.0) as usize;
-            let last = (((sc + area[3]) / row_h).ceil() as usize + 1).min(self.playlist.len());
+            let n = self.playlist.len();
             let mut play = None;
-            for i in first..last {
-                let r = [px + 10.0, area[1] + 6.0 + i as f32 * row_h - sc, LIST_W - 20.0, row_h - 4.0];
-                if r[1] + r[3] < area[1] - 2.0 || r[1] > h {
-                    continue;
-                }
+            let area = widgets::scroll_area(ui, [px, 52.0, LIST_W, h - 52.0], n as f32 * row_h + 12.0, &mut self.list_target);
+            for i in area.rows(row_h, n) {
+                let r = [px + 10.0, area.y(6.0 + i as f32 * row_h), LIST_W - 20.0, row_h - 4.0];
                 let cur = i as i64 == self.plpos;
-                let hov = ui.hit(r) && inside(ui.mouse, area);
-                let wash = ui.ease(90_000 + i as u64, if hov { 1.0 } else { 0.0 }, 22.0);
-                if cur {
-                    ui.fill(r, 10.0, ui.accent, 0.28);
-                } else if wash > 0.01 {
-                    ui.fill(r, 10.0, [1.0; 3], 0.07 * wash);
-                }
+                let hov = area.hit(ui, r);
+                widgets::list_row(ui, r, 10.0, 90_000 + i as u64, hov, cur);
                 ui.text_raw(r[0] + 14.0, r[1] + r[3] / 2.0 + 4.8, &format!("{}", i + 1), 11.5, false, [1.0; 3], 0.4, Align::Left);
                 if cur {
                     ui.glyph(r[0] + 42.0, r[1] + r[3] / 2.0, 14.0, if self.paused { "pause" } else { "play" }, ui.accent, 1.0);
@@ -904,10 +837,7 @@ impl App for Player {
                     play = Some(i);
                 }
             }
-            // the header must hide rows that slid under it
-            ui.fill([px, 0.0, LIST_W, 52.0], 0.0, [0.075, 0.082, 0.105], 1.0);
-            ui.text(px + 20.0, 34.0, "Playlist", 15.0, true, [1.0; 3], 0.95, Align::Left);
-            ui.text_raw(px + LIST_W - 150.0, 34.0, &format!("{}", self.playlist.len()), 13.0, false, [1.0; 3], 0.5, Align::Right);
+            area.end(ui);
             if let Some(i) = play {
                 self.cmd(&["set", "playlist-pos", &i.to_string()]);
             }
