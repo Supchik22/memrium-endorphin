@@ -471,7 +471,8 @@ impl Library {
         let mut frac = self.seeking.unwrap_or(if len > 0 { now.pos_ms as f32 / len as f32 } else { 0.0 });
         ui.text(line[0] - 10.0, line[1] + 5.0, &clock((frac * len as f32) as u64), 11.0, false, ink, 0.55, Align::Right);
         ui.text(line[0] + line[2] + 10.0, line[1] + 5.0, &clock(len), 11.0, false, ink, 0.55, Align::Left);
-        if ui.slider_bare(line, &mut frac, 0.0, 1.0) {
+        let seek = widgets::wave_bar(ui, line, &mut frac, 1.0, None, ink, now.playing && !now.paused);
+        if seek.dragging {
             self.seeking = Some(frac);
         } else if let Some(f) = self.seeking.take() {
             if len > 0 && now.playing {

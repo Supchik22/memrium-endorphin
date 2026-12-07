@@ -209,6 +209,10 @@ impl Mpv {
             ] {
                 (api.set_option_string)(h, cstr(k).as_ptr(), cstr(v).as_ptr());
             }
+            // tests and screenshots play silently with ENDORPHIN_AO=null
+            if let Ok(ao) = std::env::var("ENDORPHIN_AO") {
+                (api.set_option_string)(h, cstr("ao").as_ptr(), cstr(&ao).as_ptr());
+            }
             let rc = (api.initialize)(h);
             if rc < 0 {
                 let e = CStr::from_ptr((api.error_string)(rc)).to_string_lossy().to_string();

@@ -27,7 +27,7 @@ use chebrium::input::{Key, KeyMods};
 use chebrium::picture::Pic;
 use chebrium::style::Style;
 use chebrium::ui::{inside, Ui};
-use chebrium::widgets::{self, fit, round_button, seek_bar, Round};
+use chebrium::widgets::{self, fit, round_button, seek_bar, wave_bar, Round};
 use mpv::{Event, Mpv};
 use music_core::Snapshot;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -363,7 +363,9 @@ impl Player {
         let bar = [left + 68.0, seek_y - 3.0, right - left - 136.0, 6.0];
         let shown_pos = self.seeking.map(|f| f * self.dur).unwrap_or(self.pos);
         let mut frac = if self.dur > 0.0 { (shown_pos / self.dur) as f32 } else { 0.0 };
-        let seek = seek_bar(ui, bar, &mut frac, ui_a, None);
+        // what was played is a wave, running while it plays
+        let playing = !self.paused && self.dur > 0.0;
+        let seek = wave_bar(ui, bar, &mut frac, ui_a, None, [1.0; 3], playing);
         if self.dur > 0.0 {
             if seek.dragging {
                 self.seeking = Some(frac as f64);
