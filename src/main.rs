@@ -10,10 +10,12 @@
 //! Music (no picture, or only a cover) is shown as a record turning on its platter (`record.rs`), with the same glass
 //! bar under it as a video has; `V` switches between it and the plain look.
 
+mod covers;
 mod journal;
 mod library;
 mod mpv;
 mod record;
+mod stats;
 
 use chebrium::app::{self, App, Config, Decorations, Host, Waker};
 use chebrium::appmenu::{Item, Menu};
@@ -680,6 +682,8 @@ impl App for Player {
             Key::Char('q') => host.quit = true,
             Key::Char('n') | Key::Char('>') | Key::PageDown => self.cmd(&["playlist-next"]),
             Key::Char('p') | Key::Char('<') | Key::PageUp => self.cmd(&["playlist-prev"]),
+            // in the library S opens the statistics (subtitles mean nothing there)
+            Key::Char('s') if self.mode == Mode::Library => self.lib.show_stats(),
             Key::Char('s') => self.cycle_track("sub", "Subtitles"),
             Key::Char('a') => self.cycle_track("audio", "Audio"),
             Key::Char('l') => {

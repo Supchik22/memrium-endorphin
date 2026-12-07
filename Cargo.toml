@@ -14,5 +14,6 @@ path = "src/main.rs"
 chebrium = { git = "https://github.com/Supchik22/chebrium" }
 # Memrium Music: the library, the listening journal and its rules (also used by the phone)
 music-core = { git = "https://github.com/Supchik22/memrium-music" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico"] }
 libloading = "0.8"
 libc = "0.2"

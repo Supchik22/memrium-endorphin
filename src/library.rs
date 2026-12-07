@@ -3,12 +3,16 @@
 //! player's own mpv playlist, so Next, Previous, repeat and the record view are the player's.
 //!
 //! Folders: `~/Music`, or the lines of `~/.local/share/memrium/music/folders`; a folder dropped on the window is added.
+//!
+//! The last page of the sidebar, Statistics (`stats.rs`), shows what the listening journal says.
 
 use chebrium::app::{self, Inbox, Outbox, Waker};
 use chebrium::chrome;
 use chebrium::draw::Align;
 use chebrium::ui::Ui;
 use chebrium::widgets::{self, fit, round_button, Round};
+use crate::covers::{self, Covers};
+use crate::stats::StatsPage;
 use music_core::library::{self, Track};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +20,8 @@ const SIDE_W: f32 = 196.0;
 const TOP_H: f32 = 56.0;
 const ROW_H: f32 = 40.0;
 const HEAD_H: f32 = 46.0;
+/// An album's heading, with its cover
+const ALBUM_H: f32 = 70.0;
 const BAR_H: f32 = 84.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,13 +29,25 @@ enum View {
     Songs,
     Albums,
     Artists,
+    Stats,
 }
 
-/// What a row of the list is: a heading of an album or an artist, or a track (an index into the library).
+/// What a row of the list is: a heading of an album (with a track to take its cover from) or an artist, or a track (an
+/// index into the library).
 #[derive(Clone)]
 enum Row {
-    Head(String, String),
+    Head(String, String, Option<usize>),
     Track(usize),
+}
+
+impl Row {
+    fn height(&self) -> f32 {
+        match self {
+            Row::Head(_, _, Some(_)) => ALBUM_H,
+            Row::Head(..) => HEAD_H,
+            Row::Track(_) => ROW_H,
+        }
+    }
 }
 
 enum Msg {
@@ -105,6 +123,8 @@ pub struct Library {
     outbox: Option<Outbox<Msg>>,
     seeking: Option<f32>,
     shuffle: bool,
+    covers: Covers,
+    stats: StatsPage,
 }
 
 impl Library {
@@ -123,6 +143,8 @@ impl Library {
             outbox: None,
             seeking: None,
             shuffle: false,
+            covers: Covers::new(),
+            stats: StatsPage::new(),
         };
         l.rebuild();
         l
@@ -130,7 +152,8 @@ impl Library {
 
     pub fn start(&mut self, waker: Waker) {
         let (out, inbox) = app::channel::<Msg>();
-        inbox.connect(waker);
+        inbox.connect(waker.clone());
+        self.covers.start(waker);
         self.outbox = Some(out);
         self.inbox = Some(inbox);
         self.rescan();
@@ -156,13 +179,14 @@ impl Library {
 
     /// Takes in a finished scan. True when the list changed.
     pub fn poll(&mut self) -> bool {
+        let covers = self.covers.poll();
         let mut scanned = None;
         if let Some(i) = &self.inbox {
             for Msg::Scanned(all) in i.drain() {
                 scanned = Some(all);
             }
         }
-        let Some(all) = scanned else { return false };
+        let Some(all) = scanned else { return covers };
         self.tracks = all;
         self.scanning = false;
         self.rebuild();
@@ -202,17 +226,18 @@ impl Library {
                 for (artist, album, idx) in library::albums(&self.tracks) {
                     let idx: Vec<usize> = idx.into_iter().filter(|i| hit(&self.tracks[*i])).collect();
                     if !idx.is_empty() {
-                        self.rows.push(Row::Head(album, artist));
+                        self.rows.push(Row::Head(album, artist, idx.first().copied()));
                         self.rows.extend(idx.into_iter().map(Row::Track));
                     }
                 }
             }
+            View::Stats => {}
             View::Artists => {
                 let mut last = String::new();
                 for (i, t) in self.tracks.iter().enumerate().filter(|(_, t)| hit(t)) {
                     if t.artist_or_unknown() != last {
                         last = t.artist_or_unknown().to_string();
-                        self.rows.push(Row::Head(last.clone(), String::new()));
+                        self.rows.push(Row::Head(last.clone(), String::new(), None));
                     }
                     self.rows.push(Row::Track(i));
                 }
@@ -222,7 +247,7 @@ impl Library {
     }
 
     fn content_h(&self) -> f32 {
-        self.rows.iter().map(|r| if matches!(r, Row::Head(..)) { HEAD_H } else { ROW_H }).sum::<f32>() + 12.0
+        self.rows.iter().map(Row::height).sum::<f32>() + 12.0
     }
 
     /// The tags of a file, when it is in the library (for the journal and the bar).
@@ -246,15 +271,14 @@ impl Library {
         let side = [8.0, 8.0, SIDE_W, h - 16.0];
         ui.fill(side, 18.0, paper, if dark { 0.06 } else { 0.42 });
         ui.text(28.0, 80.0, "Music", 11.0, true, ink, 0.45, Align::Left);
-        for (i, (name, icon, v)) in [("Songs", "music", View::Songs), ("Albums", "disc-3", View::Albums), ("Artists", "mic-vocal", View::Artists)].into_iter().enumerate() {
+        for (i, (name, icon, v)) in [("Songs", "music", View::Songs), ("Albums", "disc-3", View::Albums), ("Artists", "mic-vocal", View::Artists), ("Statistics", "history", View::Stats)].into_iter().enumerate() {
             let r = [16.0, 90.0 + i as f32 * 38.0, SIDE_W - 16.0, 34.0];
             let hov = ui.hit(r);
             widgets::list_row(ui, r, 10.0, 70_000 + i as u64, hov, self.view == v);
             ui.glyph(r[0] + 18.0, r[1] + 17.0, 16.0, icon, ui.accent, 1.0);
             ui.text(r[0] + 38.0, r[1] + 22.0, name, 13.5, false, ink, 1.0, Align::Left);
             if hov && ui.click {
-                self.view = v;
-                self.rebuild();
+                self.show(v);
             }
         }
         let status = if self.scanning { "Looking for music...".to_string() } else { format!("{} tracks", self.tracks.len()) };
@@ -266,8 +290,40 @@ impl Library {
             View::Songs => "Songs",
             View::Albums => "Albums",
             View::Artists => "Artists",
+            View::Stats => "Statistics",
         };
         ui.text(sx + 24.0, 36.0, title, 17.0, true, ink, 1.0, Align::Left);
+        let list = [sx, TOP_H, w - sx, h - TOP_H - BAR_H - 12.0];
+        let mut used = false;
+        if self.view == View::Stats {
+            used |= self.stats.toolbar(ui, [w - 300.0, 12.0, 276.0, 32.0]);
+            self.stats.draw(ui, list, &self.dir, &self.tracks, &mut self.covers);
+        } else {
+            used |= self.draw_list(ui, list, now, &mut acts);
+        }
+        self.draw_bar(ui, size, now, &mut acts);
+        let _ = used;
+        acts
+    }
+
+    /// The statistics page, or back to the songs from it (`S`).
+    pub fn show_stats(&mut self) {
+        let v = if self.view == View::Stats { View::Songs } else { View::Stats };
+        self.show(v);
+    }
+
+    fn show(&mut self, v: View) {
+        if v == View::Stats && self.view != View::Stats {
+            self.stats.opened();
+        }
+        self.view = v;
+        self.rebuild();
+    }
+
+    /// The search field and the list of tracks. True when the pointer is on something of it.
+    fn draw_list(&mut self, ui: &mut Ui<'_>, list: [f32; 4], now: &Now<'_>, acts: &mut Vec<Act>) -> bool {
+        let ink = ui.ink;
+        let w = list[0] + list[2];
         let field = [w - 232.0, 12.0, 208.0, 32.0];
         ui.fill(field, 16.0, ink, 0.065);
         ui.glyph(field[0] + 18.0, field[1] + 16.0, 14.0, "search", ink, 0.5);
@@ -282,10 +338,9 @@ impl Library {
             self.search = live;
             self.rebuild();
         }
-        let mut used = ui.hit(field);
+        let used = ui.hit(field);
 
         // the list
-        let list = [sx, TOP_H, w - sx, h - TOP_H - BAR_H - 12.0];
         if self.rows.is_empty() && !self.scanning {
             ui.text(list[0] + list[2] / 2.0, list[1] + 120.0, "Drop a folder with music here", 14.0, false, ink, 0.45, Align::Center);
         }
@@ -294,7 +349,7 @@ impl Library {
         let mut y = 0.0;
         let mut play = None;
         for i in 0..self.rows.len() {
-            let rh = if matches!(self.rows[i], Row::Head(..)) { HEAD_H } else { ROW_H };
+            let rh = self.rows[i].height();
             let sy = area.y(y);
             y += rh;
             if sy + rh < list[1] || sy > list[1] + list[3] {
@@ -302,7 +357,20 @@ impl Library {
             }
             let r = [list[0] + 12.0, sy, list[2] - 12.0 - widgets::BAR_ZONE - 12.0, rh];
             match &self.rows[i] {
-                Row::Head(a, b) => {
+                Row::Head(a, b, Some(first)) => {
+                    // an album: its cover, its name and who made it
+                    let t = &self.tracks[*first];
+                    let tile = [r[0] + 8.0, sy + 12.0, 52.0, 52.0];
+                    let pic = self.covers.get(&covers::key(&t.artist, &t.album, &t.path), &t.path);
+                    cover_tile(ui, tile, pic.as_ref());
+                    let f = fit(ui, a, 15.0, true, r[2] - 90.0);
+                    ui.text_raw(tile[0] + 66.0, sy + 34.0, &f, 15.0, true, ink, 1.0, Align::Left);
+                    if !b.is_empty() {
+                        let fb = fit(ui, b, 12.5, false, r[2] - 90.0);
+                        ui.text_raw(tile[0] + 66.0, sy + 53.0, &fb, 12.5, false, ink, 0.55, Align::Left);
+                    }
+                }
+                Row::Head(a, b, None) => {
                     let f = fit(ui, a, 15.0, true, r[2] - 24.0);
                     ui.text_raw(r[0] + 12.0, sy + 32.0, &f, 15.0, true, ink, 1.0, Align::Left);
                     if !b.is_empty() {
@@ -312,12 +380,16 @@ impl Library {
                 }
                 Row::Track(ti) => {
                     let t = &self.tracks[*ti];
+                    // the songs list shows each one's cover where the albums show a track number
+                    let pic = (self.view == View::Songs).then(|| self.covers.get(&covers::key(&t.artist, &t.album, &t.path), &t.path)).flatten();
                     let hov = area.hit(ui, r);
                     let is_now = now.playing && now.path == t.path.to_string_lossy();
                     widgets::list_row(ui, r, 10.0, 100_000 + i as u64, hov, false);
                     if is_now {
                         ui.fill(r, 10.0, ui.accent, 0.20);
                         ui.glyph(r[0] + 22.0, sy + 20.0, 14.0, if now.paused { "pause" } else { "play" }, ui.accent, 1.0);
+                    } else if self.view == View::Songs {
+                        cover_tile(ui, [r[0] + 8.0, sy + 6.0, 28.0, 28.0], pic.as_ref());
                     } else if t.track_no > 0 && self.view != View::Songs {
                         ui.text_raw(r[0] + 22.0, sy + 25.0, &t.track_no.to_string(), 12.0, false, ink, 0.4, Align::Center);
                     }
@@ -343,13 +415,25 @@ impl Library {
             let before = self.rows[..i].iter().filter(|r| matches!(r, Row::Track(_))).count();
             acts.push(Act::Play { paths: all, start: before });
         }
+        used
+    }
 
-        // the bar
+    /// The compact player under the page.
+    fn draw_bar(&mut self, ui: &mut Ui<'_>, size: [f32; 2], now: &Now<'_>, acts: &mut Vec<Act>) {
+        let [w, h] = size;
+        let ink = ui.ink;
+        let sx = SIDE_W + 16.0;
         let bar = [sx + 12.0, h - BAR_H - 8.0, w - sx - 24.0, BAR_H];
         ui.fill(bar, 22.0, ink, 0.07);
         let tile = [bar[0] + 14.0, bar[1] + 14.0, 56.0, 56.0];
-        ui.fill(tile, 12.0, ui.accent, 0.22);
-        ui.glyph(tile[0] + 28.0, tile[1] + 28.0, 24.0, "music", ui.accent, 0.9);
+        let playing_cover = if now.playing {
+            let path = PathBuf::from(now.path);
+            let (artist, album) = self.find(now.path).map(|t| (t.artist.clone(), t.album.clone())).unwrap_or_default();
+            self.covers.get(&covers::key(&artist, &album, &path), &path)
+        } else {
+            None
+        };
+        cover_tile(ui, tile, playing_cover.as_ref());
         if now.playing && ui.hit(tile) {
             ui.want_cursor(chebrium::ui::Cursor::Pointer);
             if ui.click {
@@ -402,13 +486,31 @@ impl Library {
         if (vol - before).abs() > 1e-4 {
             acts.push(Act::Volume(vol * 1.3));
         }
-        used |= ui.hit(bar);
-        let _ = used;
-        acts
+    }
+
+    /// The cover of what is playing (the record's label when mpv has no picture of its own).
+    pub fn cover_of(&mut self, path: &str) -> Option<std::sync::Arc<chebrium::picture::Pic>> {
+        if path.is_empty() {
+            return None;
+        }
+        let p = PathBuf::from(path);
+        let (artist, album) = self.find(path).map(|t| (t.artist.clone(), t.album.clone())).unwrap_or_default();
+        self.covers.get(&covers::key(&artist, &album, &p), &p)
     }
 
     /// The window's own buttons over the sidebar (the caller adds the title row logic).
     pub fn chrome(ui: &mut Ui<'_>, host: &mut chebrium::app::Host, size: [f32; 2]) {
         chrome::integrated(ui, host, size, 44.0, false);
+    }
+}
+
+/// A cover in a square (its corners are rounded in the picture itself), or the accent tile with a note without one.
+fn cover_tile(ui: &mut Ui<'_>, r: [f32; 4], pic: Option<&std::sync::Arc<chebrium::picture::Pic>>) {
+    match pic {
+        Some(p) => ui.picture(r, p, [0.0, 0.0, covers::SIDE as f32, covers::SIDE as f32], 1.0),
+        None => {
+            ui.fill(r, r[2] * 0.2, ui.accent, 0.22);
+            ui.glyph(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, r[2] * 0.43, "music", ui.accent, 0.9);
+        }
     }
 }

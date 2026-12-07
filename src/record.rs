@@ -302,7 +302,8 @@ impl Player {
         }
 
         // the disc, drawn again only when it has turned or its label changed
-        let cover = self.frame.as_ref().filter(|_| self.has_video).cloned();
+        // mpv's own picture of the album when the file has one, else the cover the library found (a cover.jpg beside it)
+        let cover = self.frame.as_ref().filter(|_| self.has_video).cloned().or_else(|| self.lib.cover_of(&self.cur_path));
         let step = (self.spin / TAU * STEPS as f32) as u64;
         let dkey = [step, cover.as_ref().map_or(0, |p| p.id), tint[0].to_bits() as u64 ^ (tint[1].to_bits() as u64) << 20 ^ (tint[2].to_bits() as u64) << 40, g.side as u64];
         let pic = match self.disc_pic.as_ref().filter(|(k, _)| *k == dkey) {
