@@ -387,7 +387,14 @@ impl Library {
                     widgets::list_row(ui, r, 10.0, 100_000 + i as u64, hov, false);
                     if is_now {
                         ui.fill(r, 10.0, ui.accent, 0.20);
-                        ui.glyph(r[0] + 22.0, sy + 20.0, 14.0, if now.paused { "pause" } else { "play" }, ui.accent, 1.0);
+                        let tile = [r[0] + 8.0, sy + 6.0, 28.0, 28.0];
+                        if self.view == View::Songs {
+                            cover_tile(ui, tile, pic.as_ref());
+                            ui.fill(tile, 6.0, [0.0; 3], 0.55);
+                            dancing_bars(ui, tile, [1.0; 3], !now.paused);
+                        } else {
+                            dancing_bars(ui, tile, ui.accent, !now.paused);
+                        }
                     } else if self.view == View::Songs {
                         cover_tile(ui, [r[0] + 8.0, sy + 6.0, 28.0, 28.0], pic.as_ref());
                     } else if t.track_no > 0 && self.view != View::Songs {
@@ -506,6 +513,26 @@ impl Library {
 }
 
 /// A cover in a square (its corners are rounded in the picture itself), or the accent tile with a note without one.
+/// Three bars dancing in `r` while the song plays; still and low when it pauses (they settle, then stop).
+pub fn dancing_bars(ui: &mut Ui<'_>, r: [f32; 4], colour: [f32; 3], playing: bool) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+    let rise = ui.ease(0x0e9b_a125, if playing { 1.0 } else { 0.0 }, 6.0);
+    if playing || rise > 0.01 {
+        ui.keep_moving();
+    }
+    let (bw, gap) = (r[2] * 0.14, r[2] * 0.09);
+    let x0 = r[0] + (r[2] - 3.0 * bw - 2.0 * gap) / 2.0;
+    let (base, top) = (r[1] + r[3] * 0.76, r[1] + r[3] * 0.26);
+    for (i, speed) in [7.1f32, 9.3, 5.7].into_iter().enumerate() {
+        let k = i as f32;
+        let wave = (0.5 + 0.5 * (t * speed + k * 1.9).sin() * (t * speed * 0.37 + k).sin()).abs();
+        let level = 0.18 + rise * 0.82 * wave;
+        let y = base - (base - top) * level;
+        ui.fill([x0 + k * (bw + gap), y, bw, base - y], bw / 2.0, colour, 1.0);
+    }
+}
+
 fn cover_tile(ui: &mut Ui<'_>, r: [f32; 4], pic: Option<&std::sync::Arc<chebrium::picture::Pic>>) {
     match pic {
         Some(p) => ui.picture(r, p, [0.0, 0.0, covers::SIDE as f32, covers::SIDE as f32], 1.0),

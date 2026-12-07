@@ -27,6 +27,8 @@ pub struct StatsPage {
     by_name: HashMap<(String, String), usize>,
     by_name_of: usize,
     scroll: f32,
+    /// when the page or its span was last shown: its figures count up and its bars grow from then
+    shown: (Instant, Span),
 }
 
 /// "3 h 12 min", "42 min", "under a minute".
@@ -53,6 +55,11 @@ fn grouped(n: u64) -> String {
     out
 }
 
+/// `n` part of the way there.
+fn counted(n: u64, part: f32) -> u64 {
+    (n as f64 * part as f64).round() as u64
+}
+
 fn today() -> (i32, u32, u32) {
     let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     stats::date_at(unix, crate::journal::offset_min(unix))
@@ -61,12 +68,13 @@ fn today() -> (i32, u32, u32) {
 impl StatsPage {
     pub fn new() -> StatsPage {
         let (y, _, _) = today();
-        StatsPage { span: Span::Year(y), plays: Vec::new(), read_at: None, report: None, by_name: HashMap::new(), by_name_of: usize::MAX, scroll: 0.0 }
+        StatsPage { span: Span::Year(y), plays: Vec::new(), read_at: None, report: None, by_name: HashMap::new(), by_name_of: usize::MAX, scroll: 0.0, shown: (Instant::now(), Span::All) }
     }
 
     /// The page is being shown again: read the journal now.
     pub fn opened(&mut self) {
         self.read_at = None;
+        self.shown = (Instant::now(), self.span);
     }
 
     fn title(&self) -> String {
@@ -127,6 +135,15 @@ impl StatsPage {
         self.refresh(dir);
         self.index(tracks);
         let Some((_, _, rep)) = self.report.take() else { return };
+        if self.shown.1 != self.span {
+            self.shown = (Instant::now(), self.span);
+        }
+        // 0 → 1 over the first second: figures count up, bars grow (left ones first), meters fill
+        let grow = (self.shown.0.elapsed().as_secs_f32() / 0.9).min(1.0);
+        let grow = 1.0 - (1.0 - grow).powi(3);
+        if grow < 1.0 {
+            ui.keep_moving();
+        }
         let ink = ui.ink;
         let accent = ui.accent;
         let [x0, y0, w, h] = area;
@@ -186,10 +203,10 @@ impl StatsPage {
         let gap = 12.0;
         let tw = (inner - 3.0 * gap) / 4.0;
         let figures = [
-            (grouped(rep.all.played_ms / 60_000), "minutes"),
-            (grouped(rep.all.listens as u64), "listens"),
-            (grouped(rep.days as u64), if rep.days == 1 { "day with music" } else { "days with music" }),
-            (grouped(rep.artists.len() as u64), if rep.artists.len() == 1 { "artist" } else { "artists" }),
+            (grouped(counted(rep.all.played_ms / 60_000, grow)), "minutes"),
+            (grouped(counted(rep.all.listens as u64, grow)), "listens"),
+            (grouped(counted(rep.days as u64, grow)), if rep.days == 1 { "day with music" } else { "days with music" }),
+            (grouped(counted(rep.artists.len() as u64, grow)), if rep.artists.len() == 1 { "artist" } else { "artists" }),
         ];
         for (i, (value, label)) in figures.iter().enumerate() {
             let r = [x + i as f32 * (tw + gap), sc.y(y), tw, 80.0];
@@ -211,7 +228,8 @@ impl StatsPage {
         let mut tip: Option<(f32, String)> = None;
         for (i, v) in rep.bars.iter().enumerate() {
             let cx = chart[0] + 16.0 + slot * (i as f32 + 0.5);
-            let bh = (base - top) * (*v as f32 / most as f32);
+            let own = (grow * 1.6 - 0.6 * i as f32 / n as f32).clamp(0.0, 1.0);
+            let bh = (base - top) * (*v as f32 / most as f32) * own;
             let col = [cx - slot / 2.0, top, slot, base - top + 24.0];
             let hov = sc.hit(ui, col);
             if *v > 0 {
@@ -294,7 +312,8 @@ impl StatsPage {
                 ui.text_raw(rx + rw, ry + 20.0, &duration(t.played_ms), 12.0, false, ink, 0.55, Align::Right);
                 let track = [rx, ry + 28.0, rw, 6.0];
                 ui.fill(track, 3.0, ink, 0.08);
-                ui.fill([track[0], track[1], (rw * t.played_ms as f32 / best as f32).max(6.0), 6.0], 3.0, accent, 0.85);
+                let fill = ((grow * 1.5 - 0.05 * k as f32).clamp(0.0, 1.0) * rw * t.played_ms as f32 / best as f32).max(6.0);
+                ui.fill([track[0], track[1], fill, 6.0], 3.0, accent, 0.85);
             }
         }
         sc.end(ui);
