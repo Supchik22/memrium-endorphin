@@ -1,18 +1,9 @@
-# memrium-player
+# Memrium Endorphin
 
-A media player on libmpv with a cassette and a vinyl-record look.
+The desktop's music player: plays through mpv, keeps a library and a listening journal (from [memrium-music](https://github.com/Supchik22/memrium-music)). It was called memrium-player before.
 
-Part of [Memrium](https://github.com/Supchik22/memrium-desktop), a configurable Wayland desktop. The program is built on
-[Chebrium](https://github.com/Supchik22/chebrium), the desktop's UI toolkit, and runs as a standalone Wayland client.
-It follows the look of the shell when one is running and has a sensible look of its own otherwise.
+Part of the [Memrium desktop](https://github.com/Supchik22/memrium-desktop), built with the [chebrium](https://github.com/Supchik22/chebrium) toolkit. It builds on its own (`cargo build --release`) or with the whole desktop from memrium-desktop.
 
-## Build and run
-
-```
-cargo run --release
-```
-
-The first build is slow: the dependencies (Chebrium and the Memrium shell library) are fetched from GitHub. To build the
-whole desktop at once, use [memrium-desktop](https://github.com/Supchik22/memrium-desktop).
+This repository is synced from the desktop's working tree; changes made here directly may be overwritten.
 
 License: MIT.

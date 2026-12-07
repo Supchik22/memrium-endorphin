@@ -1,9 +1,9 @@
 //! The record look of the player, for music: a black disc with grooves and two bands of light that turn with it (the
 //! same disc as the record in the shell's widgets), a label that is the album's cover when there is one, and a platter
 //! under it. The disc is drawn per pixel into one picture a frame, from tables made once for a size; everything that
-//! stands still is a static layer under it.
+//! stands still is a static layer under it. Its colours come from the desktop's accent (the table's glow, a label with
+//! no cover), on the neutral dark of the design tokens; the controls under it are the plain look's glass bar.
 
-use super::cassette::{case_for, label_title, shade, CASES, PAPER};
 use super::*;
 use chebrium::canvas::Canvas;
 use chebrium::draw::Draw;
@@ -23,6 +23,23 @@ const TURN: f32 = 3.49;
 const MAX_SPEED: f32 = 1.5;
 /// Steps of the angle: the bands of light are looked up by it.
 const STEPS: usize = 1024;
+/// While the record turns the window is drawn this often.
+pub const FRAME_MS: u64 = 50;
+/// The paper ring round the spindle of a label with no cover.
+const PAPER: [f32; 3] = [0.95, 0.95, 0.96];
+
+/// The name of a track as it goes on the label: a file name loses its audio extension (a tagged title is left alone).
+pub(super) fn label_title(title: &str) -> &str {
+    const AUDIO: [&str; 12] = ["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "wma", "ape", "mka", "aiff", "wv"];
+    match title.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && AUDIO.contains(&ext.to_ascii_lowercase().as_str()) => stem,
+        _ => title,
+    }
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+}
 
 /// Where the disc is: its box in device pixels (so the picture is copied, not resampled) and the disc in it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,9 +71,10 @@ impl Geom {
     }
 }
 
-/// What room the disc gets: the window less the top edge and what goes under it (title, seek line and the keys).
+/// What room the disc gets: the window less the top edge and what goes under it (the title, then the glass bar with
+/// the seek line).
 pub fn geometry(vw: f32, h: f32, scale: f32) -> Geom {
-    let (top, below) = (56.0, 154.0);
+    let (top, below) = (56.0, 168.0);
     let avail = (h - top - below - 8.0).max(120.0);
     let side = avail.min(vw * 0.86).min(720.0);
     let side_px = (((side * scale).round() as usize) & !1).max(64);
@@ -67,18 +85,27 @@ pub fn geometry(vw: f32, h: f32, scale: f32) -> Geom {
 
 /// What does not move: the table, the disc's shadow and the platter. `off` is taken from every position, so the same
 /// layers can be painted onto the whole window or onto the box alone.
-fn static_layers(d: &mut dyn Draw, vw: f32, h: f32, g: &Geom, off: [f32; 2]) {
-    d.grad([-off[0], -off[1], vw, h], 0.0, [0.17, 0.12, 0.10], [0.06, 0.045, 0.045], 1.0);
+///
+/// The table is the neutral dark of the design tokens (the dark glass tint, 30 34 44) washed with the accent towards the
+/// top, with a soft glow of the accent round the platter; the platter is a cool grey.
+fn static_layers(d: &mut dyn Draw, vw: f32, h: f32, g: &Geom, off: [f32; 2], accent: [f32; 3]) {
+    let top = mix([0.118, 0.133, 0.173], accent, 0.22);
+    d.grad([-off[0], -off[1], vw, h], 0.0, top, [0.035, 0.04, 0.05], 1.0);
     let [cx, cy] = g.centre();
     let (cx, cy) = (cx - off[0], cy - off[1]);
     let (r, rb) = (g.r / g.scale, g.side as f32 / 2.0 / g.scale);
     let circle = |d: &mut dyn Draw, x: f32, y: f32, r: f32, c: [f32; 3], a: f32| d.fill([x - r, y - r, 2.0 * r, 2.0 * r], r, c, a);
+    // the accent's glow, fading out in rings
+    for i in 0..8 {
+        let k = i as f32 / 7.0;
+        circle(d, cx, cy, rb * (1.04 + 0.30 * k), accent, 0.045 * (1.0 - k));
+    }
     for i in 0..3 {
         circle(d, cx, cy + 0.03 * r + i as f32 * 0.012 * r, rb * (1.0 + 0.012 * i as f32), [0.0; 3], 0.14);
     }
     // the platter: a metal rim, then a dark mat the disc lies on
-    circle(d, cx, cy, rb, [0.34, 0.33, 0.32], 1.0);
-    circle(d, cx, cy, rb * 0.985, [0.10, 0.095, 0.09], 1.0);
+    circle(d, cx, cy, rb, [0.31, 0.32, 0.35], 1.0);
+    circle(d, cx, cy, rb * 0.985, [0.085, 0.09, 0.10], 1.0);
 }
 
 /// One pixel of the disc that never changes: how bright the groove is, how strongly the light bands show here, how much of
@@ -94,6 +121,8 @@ struct Px {
 /// The tables for one size, and what is under the disc (the platter, as pixels).
 pub struct Disc {
     pub geom: Geom,
+    /// the accent the platter's glow was painted in
+    pub accent: [f32; 3],
     px: Vec<Px>,
     under: Vec<u8>,
     /// how much the light adds (0..255) at an angle from a band's middle, `SHEEN` and all
@@ -101,14 +130,14 @@ pub struct Disc {
 }
 
 impl Disc {
-    pub fn new(gfx: &mut Gfx, vw: f32, h: f32, g: Geom) -> Disc {
+    pub fn new(gfx: &mut Gfx, vw: f32, h: f32, g: Geom, accent: [f32; 3]) -> Disc {
         let n = g.side;
         // what is under the disc, painted the way the window's static layers are
         let mut under = vec![0u8; n * n * 4];
         {
             let mut canvas = Canvas::new(&mut under, n, n);
             let mut sd = SoftDraw::new(&mut canvas, gfx).scaled(g.scale);
-            static_layers(&mut sd, vw, h, &g, [g.x as f32 / g.scale, g.y as f32 / g.scale]);
+            static_layers(&mut sd, vw, h, &g, [g.x as f32 / g.scale, g.y as f32 / g.scale], accent);
         }
         let c = n as f32 / 2.0;
         let mut px = vec![Px::default(); n * n];
@@ -137,7 +166,7 @@ impl Disc {
         }
         // two bands of light, opposite each other: brightest at an angle, none between
         let lut = (0..STEPS).map(|i| (SHEEN * 255.0 * (2.0 * (i as f32 * TAU / STEPS as f32 - PI - 0.6)).cos().max(0.0).powi(5)).round() as u8).collect();
-        Disc { geom: g, px, under, lut }
+        Disc { geom: g, accent, px, under, lut }
     }
 
     /// The box as opaque BGRA at angle `spin`: the cover (or, without one, a coloured label with ticks) turns, and the
@@ -153,8 +182,8 @@ impl Disc {
             let add = (self.lut[(p.ang as i32 - rot) as usize & (STEPS - 1)] as u32 * p.env as u32 + 127) / 255;
             let v = (p.base as u32 + add).min(255);
             let a = p.cov as u32;
-            // BGR of a black that leans a little warm
-            for (c, k) in [238u32, 248, 256].into_iter().enumerate() {
+            // BGR of a black that leans a little cool, as the rest of the desktop's darks
+            for (c, k) in [256u32, 250, 244].into_iter().enumerate() {
                 let u = out[i * 4 + c] as u32;
                 out[i * 4 + c] = ((u * (255 - a) + (v * k >> 8).min(255) * a + 127) / 255) as u8;
             }
@@ -227,30 +256,31 @@ impl Disc {
 }
 
 impl Player {
-    /// The window of the record look: the disc turning on its platter, the title under it and the deck.
+    /// The window of the record look: the disc turning on its platter and the title under it (the glass bar with the
+    /// controls is drawn over it as for any other music).
     pub(super) fn draw_record(&mut self, ui: &mut Ui<'_>, vw: f32, h: f32, scale: f32) {
         let g = geometry(vw, h, scale);
-        let case = case_for(label_title(&self.media_title));
-        let tint = shade(CASES[case].1, 0.9);
+        let accent = ui.accent;
+        let tint = accent;
 
         // the turn: 33 1/3 turns a minute while it plays
-        let dt = self.reel_clock.elapsed().as_secs_f32().min(0.1);
-        self.reel_clock = Instant::now();
+        let dt = self.spin_clock.elapsed().as_secs_f32().min(0.1);
+        self.spin_clock = Instant::now();
         let moving = self.loaded && !self.paused && !self.buffering;
         if moving {
             self.spin = (self.spin + dt * TURN * (self.speed as f32).clamp(0.25, MAX_SPEED)) % TAU;
         }
-        self.cassette_live = moving;
+        self.spinning = moving;
 
-        // the tables for this size
-        if self.disc.as_ref().map_or(true, |d| d.geom != g || d.under.len() != g.side * g.side * 4) {
+        // the tables for this size (and accent)
+        if self.disc.as_ref().map_or(true, |d| d.geom != g || d.accent != accent || d.under.len() != g.side * g.side * 4) {
             let gfx = self.art_gfx.get_or_insert_with(Gfx::new);
-            self.disc = Some(Disc::new(gfx, vw, h, g));
+            self.disc = Some(Disc::new(gfx, vw, h, g, accent));
             self.disc_pic = None;
         }
 
         // the static layers: from a picture once the size is steady and the record turns
-        let key = [vw.to_bits(), h.to_bits(), scale.to_bits(), u32::MAX];
+        let key = [vw.to_bits(), h.to_bits(), scale.to_bits(), accent[0].to_bits() ^ accent[1].to_bits().rotate_left(11) ^ accent[2].to_bits().rotate_left(22)];
         let mut art = self.art.as_ref().filter(|(k, _)| *k == key).map(|(_, p)| p.clone());
         if art.is_none() && self.art_seen == key && moving {
             let (pw, ph) = ((vw * scale).ceil() as usize, (h * scale).ceil() as usize);
@@ -259,7 +289,7 @@ impl Player {
                 let gfx = self.art_gfx.get_or_insert_with(Gfx::new);
                 let mut canvas = Canvas::new(&mut data, pw, ph);
                 let mut sd = SoftDraw::new(&mut canvas, gfx).scaled(scale);
-                static_layers(&mut sd, vw, h, &g, [0.0, 0.0]);
+                static_layers(&mut sd, vw, h, &g, [0.0, 0.0], accent);
             }
             let pic = Arc::new(Pic::from_bgra(pw as u32, ph as u32, data, true, false));
             self.art = Some((key, pic.clone()));
@@ -268,7 +298,7 @@ impl Player {
         self.art_seen = key;
         match art {
             Some(pic) => ui.picture([0.0, 0.0, vw, h], &pic, [0.0, 0.0, vw * scale, h * scale], 1.0),
-            None => static_layers(&mut *ui.d, vw, h, &g, [0.0, 0.0]),
+            None => static_layers(&mut *ui.d, vw, h, &g, [0.0, 0.0], accent),
         }
 
         // the disc, drawn again only when it has turned or its label changed
@@ -299,9 +329,6 @@ impl Player {
         if self.playlist.len() > 1 {
             ui.text_raw(vw / 2.0, g.bottom + 50.0, &format!("{} / {}", self.plpos + 1, self.playlist.len()), 12.5, false, [1.0; 3], 0.55, Align::Center);
         }
-
-        let w = (vw - 48.0).min(720.0);
-        self.deck_controls(ui, vw, (vw - w) / 2.0, (vw + w) / 2.0, g.bottom + 70.0, true, tint);
     }
 }
 
@@ -326,8 +353,28 @@ mod tests {
     }
 
     #[test]
+    fn a_label_drops_the_audio_extension_only() {
+        assert_eq!(label_title("Midnight Tape.wav"), "Midnight Tape");
+        assert_eq!(label_title("Song v1.2"), "Song v1.2");
+        assert_eq!(label_title("Mr. Brightside"), "Mr. Brightside");
+        assert_eq!(label_title("a.FLAC"), "a");
+        assert_eq!(label_title(".mp3"), ".mp3");
+    }
+
+    #[test]
+    fn the_table_takes_the_accent_and_not_brown() {
+        let g = geometry(400.0, 400.0, 1.0);
+        let (blue, red) = (Disc::new(&mut Gfx::new(), 400.0, 400.0, g, [0.2, 0.5, 1.0]), Disc::new(&mut Gfx::new(), 400.0, 400.0, g, [1.0, 0.3, 0.2]));
+        // a corner of the box: the table with the glow on it
+        let px = |d: &Disc| { let p = &d.under[0..4]; (p[2] as i32, p[1] as i32, p[0] as i32) };
+        let ((br, _, bb), (rr, _, rb)) = (px(&blue), px(&red));
+        assert!(bb > br, "a blue accent makes the table blue: {:?}", px(&blue));
+        assert!(rr > rb, "a red accent makes it red: {:?}", px(&red));
+    }
+
+    #[test]
     fn the_bands_of_light_come_in_a_pair() {
-        let d = Disc::new(&mut Gfx::new(), 400.0, 400.0, geometry(400.0, 400.0, 1.0));
+        let d = Disc::new(&mut Gfx::new(), 400.0, 400.0, geometry(400.0, 400.0, 1.0), [0.3, 0.6, 0.9]);
         let (a, b) = (d.lut[100] as i32, d.lut[100 + STEPS / 2] as i32);
         assert!((a - b).abs() <= 1, "{a} vs {b}");
         assert!(d.lut.iter().cloned().max().unwrap() as f32 > 0.95 * SHEEN * 255.0);
@@ -335,7 +382,7 @@ mod tests {
 
     #[test]
     fn turning_the_record_moves_the_light_and_the_label() {
-        let d = Disc::new(&mut Gfx::new(), 400.0, 400.0, geometry(400.0, 400.0, 1.0));
+        let d = Disc::new(&mut Gfx::new(), 400.0, 400.0, geometry(400.0, 400.0, 1.0), [0.3, 0.6, 0.9]);
         let (a, b) = (d.render(0.0, None, [0.9, 0.4, 0.2]), d.render(0.6, None, [0.9, 0.4, 0.2]));
         assert_eq!(a.len(), d.geom.side * d.geom.side * 4);
         assert_ne!(a, b);

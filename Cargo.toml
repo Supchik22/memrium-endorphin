@@ -1,15 +1,18 @@
 [package]
-name = "memrium-player"
+name = "memrium-endorphin"
 version = "0.1.0"
 edition = "2021"
-description = "A media player on libmpv with a cassette and a vinyl-record look."
+description = "Memrium Endorphin: the desktop's music player with its library and listening journal."
 license = "MIT"
-repository = "https://github.com/Supchik22/memrium-player"
+repository = "https://github.com/Supchik22/memrium-endorphin"
 
 [[bin]]
-name = "memrium_player"
+name = "memrium_endorphin"
 path = "src/main.rs"
 
 [dependencies]
 chebrium = { git = "https://github.com/Supchik22/chebrium" }
+# Memrium Music: the library, the listening journal and its rules (also used by the phone)
+music-core = { git = "https://github.com/Supchik22/memrium-music" }
 libloading = "0.8"
+libc = "0.2"

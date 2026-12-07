@@ -1,13 +1,17 @@
-//! Memrium Player: a media player built on Chebrium, with libmpv doing the decoding. Everything mpv plays works here
+//! Memrium Endorphin (formerly Memrium Player): a media player built on Chebrium, with libmpv doing the decoding. Everything mpv plays works here
 //! (any format, network streams, subtitles, several audio tracks); the controls, the playlist and the look are ours.
 //!
 //! mpv's software renderer is single-threaded, so the player measures how long a frame takes and renders at a lower
 //! resolution (scaled up smoothly) when the machine cannot keep up, then recovers when it can.
 //!
-//! Music (no picture, or only a cover) is shown as a cassette with turning reels (`cassette.rs`) or as a record turning on
-//! its platter (`record.rs`), each with a deck of keys under it; `V` goes through them and the plain look.
+//! The library of Memrium Music (`library.rs`, opened with no file given, `B` switches) plays through the same mpv, and
+//! what is played as music goes into the listening journal (`journal.rs`).
+//!
+//! Music (no picture, or only a cover) is shown as a record turning on its platter (`record.rs`), with the same glass
+//! bar under it as a video has; `V` switches between it and the plain look.
 
-mod cassette;
+mod journal;
+mod library;
 mod mpv;
 mod record;
 
@@ -23,6 +27,7 @@ use chebrium::style::Style;
 use chebrium::ui::{inside, Ui};
 use chebrium::widgets::{self, fit, round_button, seek_bar, Round};
 use mpv::{Event, Mpv};
+use music_core::Snapshot;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,13 +68,25 @@ fn basename(s: &str) -> String {
 /// How music is shown.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Look {
-    Cassette,
     Record,
     /// as a video is: the cover (or the title) and the glass bar
     Plain,
 }
 
+/// The window shows the library of the user's music, or what is playing.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Player,
+    Library,
+}
+
 struct Player {
+    mode: Mode,
+    lib: library::Library,
+    rec: journal::Recorder,
+    /// the file mpv has loaded, and its artist (for the library's bar and the journal)
+    cur_path: String,
+    cur_artist: String,
     mpv: Option<Mpv>,
     error: Option<String>,
     waker: Option<Waker>,
@@ -110,12 +127,11 @@ struct Player {
     list_target: f32,
     show_info: bool,
     look: Look,
-    reels: [f32; 2],
-    reel_clock: Instant,
-    /// the reels are turning: the window has to be redrawn many times a second
-    cassette_live: bool,
-    /// the static part of the cassette as a picture, and what it was made for (size, scale, case); the key of the last
-    /// frame, to see when the size has settled
+    spin_clock: Instant,
+    /// the record is turning: the window has to be redrawn many times a second
+    spinning: bool,
+    /// the static part of the record look as a picture, and what it was made for (size, scale, accent); the key of the
+    /// last frame, to see when the size has settled
     art: Option<([u32; 4], Arc<Pic>)>,
     art_seen: [u32; 4],
     art_gfx: Option<chebrium::soft::Gfx>,
@@ -133,6 +149,11 @@ struct Player {
 impl Player {
     fn new(args: Vec<String>) -> Player {
         Player {
+            mode: if args.is_empty() { Mode::Library } else { Mode::Player },
+            lib: library::Library::new(),
+            rec: journal::Recorder::new(),
+            cur_path: String::new(),
+            cur_artist: String::new(),
             mpv: None,
             error: None,
             waker: None,
@@ -168,15 +189,13 @@ impl Player {
             show_list: false,
             list_target: 0.0,
             show_info: false,
-            // `MEMRIUM_PLAYER_LOOK=record|plain` starts in another look (the choice is not kept between runs)
+            // `MEMRIUM_PLAYER_LOOK=plain` starts in the plain look (the choice is not kept between runs)
             look: match std::env::var("MEMRIUM_PLAYER_LOOK").as_deref() {
-                Ok("record") => Look::Record,
                 Ok("plain") => Look::Plain,
-                _ => Look::Cassette,
+                _ => Look::Record,
             },
-            reels: [0.0, 1.0],
-            reel_clock: Instant::now(),
-            cassette_live: false,
+            spin_clock: Instant::now(),
+            spinning: false,
             art: None,
             art_seen: [0; 4],
             art_gfx: None,
@@ -228,11 +247,11 @@ impl Player {
     }
 
     /// While playing, the clock has to move even when no new picture arrives (music): ask for a tick four times a second,
-    /// or twenty when the reels of the cassette turn.
+    /// or twenty while the record turns.
     fn keep_ticking(&self) {
         if !self.paused && self.loaded && !self.ticker.swap(true, Ordering::SeqCst) {
             let (flag, waker) = (self.ticker.clone(), self.waker.clone());
-            let ms = if self.cassette_live { cassette::FRAME_MS } else { 250 };
+            let ms = if self.spinning { record::FRAME_MS } else { 250 };
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(ms));
                 flag.store(false, Ordering::SeqCst);
@@ -282,6 +301,20 @@ impl Player {
                 })
                 .collect();
         }
+        self.cur_path = m.get_string("path").unwrap_or_default();
+        let tag = |k: &str| m.get_string(&format!("metadata/by-key/{k}")).unwrap_or_default();
+        self.cur_artist = tag("artist");
+        // only music is written down, never a film; the end of the last track (mpv holds at its end) closes the play
+        let eof = m.get_bool("eof-reached").unwrap_or(false);
+        let snap = (self.loaded && self.audio_only && !eof).then(|| Snapshot {
+            playing: !self.paused,
+            title: Some(tag("title")).filter(|t| !t.is_empty()).unwrap_or_else(|| self.media_title.clone()),
+            artist: self.cur_artist.clone(),
+            album: tag("album"),
+            length_ms: (self.dur * 1000.0) as u64,
+            position_ms: Some((self.pos * 1000.0) as u64),
+        });
+        self.rec.update(snap);
         if let Some(t) = toast {
             self.say(t);
         }
@@ -373,6 +406,75 @@ impl Player {
         }
     }
 
+    /// The library view: its list and bar; what it asks for is done here, with the player's own mpv.
+    fn draw_library(&mut self, ui: &mut Ui<'_>, size: [f32; 2], host: &mut Host) {
+        let found = self.lib.find(&self.cur_path).map(|t| (t.title.clone(), t.artist.clone()));
+        let (title, artist) = match found {
+            Some(f) if self.playing_media() => f,
+            _ => (self.media_title.clone(), self.cur_artist.clone()),
+        };
+        let playing = self.playing_media();
+        let now = library::Now {
+            playing,
+            paused: self.paused,
+            title: &title,
+            artist: &artist,
+            path: &self.cur_path,
+            pos_ms: (self.pos * 1000.0) as u64,
+            len_ms: (self.dur * 1000.0) as u64,
+            volume: if self.muted { 0.0 } else { self.volume as f32 / 100.0 },
+            looping: self.looping,
+        };
+        let acts = self.lib.draw(ui, size, &now);
+        for act in acts {
+            host.redraw = true;
+            match act {
+                library::Act::Play { paths, start } => self.play_paths(&paths, start),
+                library::Act::Toggle => self.toggle_pause(),
+                library::Act::Next => self.cmd(&["playlist-next"]),
+                library::Act::Prev => self.cmd(&["playlist-prev"]),
+                library::Act::Shuffle => {
+                    let on = self.lib.toggle_shuffle();
+                    self.cmd(&[if on { "playlist-shuffle" } else { "playlist-unshuffle" }]);
+                }
+                library::Act::Repeat => self.key(Key::Char('r'), KeyMods::default(), host),
+                library::Act::SeekMs(ms) => self.cmd(&["seek", &format!("{:.2}", ms as f64 / 1000.0), "absolute"]),
+                library::Act::Volume(v) => {
+                    self.volume = (v as f64 * 100.0).clamp(0.0, 130.0);
+                    if let Some(m) = &self.mpv {
+                        m.set_f64("volume", self.volume);
+                        m.set_bool("mute", false);
+                    }
+                    self.muted = false;
+                }
+                library::Act::Open => self.mode = Mode::Player,
+            }
+        }
+        library::Library::chrome(ui, host, size);
+        let t = if playing && !title.is_empty() { format!("{title} - Endorphin") } else { tr("Music").into_owned() };
+        if t != self.title {
+            host.title = Some(t.clone());
+            self.title = t;
+        }
+    }
+
+    /// Makes `paths` mpv's playlist with the one at `start` playing, the others kept in order around it.
+    fn play_paths(&mut self, paths: &[std::path::PathBuf], start: usize) {
+        let Some(first) = paths.get(start) else { return };
+        let name = |p: &std::path::Path| p.to_string_lossy().to_string();
+        self.cmd(&["loadfile", &name(first), "replace"]);
+        for p in &paths[start + 1..] {
+            self.cmd(&["loadfile", &name(p), "append"]);
+        }
+        for (i, p) in paths[..start].iter().enumerate() {
+            self.cmd(&["loadfile", &name(p), "insert-at", &i.to_string()]);
+        }
+        if let Some(m) = &self.mpv {
+            m.set_bool("pause", false);
+        }
+        self.paused = false;
+    }
+
     fn toggle_pause(&mut self) {
         if let Some(m) = &self.mpv {
             m.set_bool("pause", !self.paused);
@@ -440,6 +542,12 @@ impl Player {
     fn playing_media(&self) -> bool {
         self.loaded && !self.playlist.is_empty()
     }
+
+    /// How the music is shown, when it is shown with a record at all: music only (no picture, or only a cover), and when
+    /// the look was not switched to the plain one.
+    fn deck_look(&self) -> Option<Look> {
+        (self.look != Look::Plain && self.audio_only && self.playing_media() && self.error.is_none()).then_some(self.look)
+    }
 }
 
 /// A round white button over the picture; `size` is the glyph's, `on` puts it on the accent.
@@ -450,6 +558,7 @@ fn icon_button(ui: &mut Ui<'_>, cx: f32, cy: f32, icon: &str, size: f32, alpha: 
 impl App for Player {
     fn start(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
+        self.lib.start(waker.clone());
         match Mpv::new(move || waker.wake()) {
             Ok(m) => {
                 for (i, a) in self.args.iter().enumerate() {
@@ -473,6 +582,19 @@ impl App for Player {
         ([0.0, 0.0, 0.0], 1.0)
     }
 
+    fn dropped(&mut self, files: Vec<std::path::PathBuf>, _text: String, host: &mut Host) {
+        host.redraw = true;
+        // a folder joins the library; files are played
+        if self.lib.add_folders(&files) {
+            return;
+        }
+        let paths: Vec<std::path::PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
+        if !paths.is_empty() {
+            self.play_paths(&paths, 0);
+            self.mode = Mode::Player;
+        }
+    }
+
     fn menus(&self) -> Vec<Menu> {
         vec![
             Menu::new("File", vec![Item::new(1, "Close").key("Q")]),
@@ -494,7 +616,7 @@ impl App for Player {
                 ],
             ),
             Menu::new("Audio", vec![Item::new(30, "Mute").key("M").checked(self.muted), Item::new(31, "Volume Up").key("↑"), Item::new(32, "Volume Down").key("↓"), Item::new(33, "Next Audio Track").key("A")]),
-            Menu::new("View", vec![Item::new(40, "Full Screen").key("F").checked(self.fullscreen), Item::new(41, "Playlist").key("L").checked(self.show_list), Item::new(42, "Show Info").key("I").checked(self.show_info), Item::new(43, "Subtitles").key("S"), Item::sep(), Item::new(44, "Save a Picture").key("C"), Item::sep(), Item::new(45, "Cassette").checked(self.look == Look::Cassette), Item::new(46, "Record").checked(self.look == Look::Record), Item::new(47, "Plain view").key("V").checked(self.look == Look::Plain)]),
+            Menu::new("View", vec![Item::new(48, "Library").key("B").checked(self.mode == Mode::Library), Item::new(40, "Full Screen").key("F").checked(self.fullscreen), Item::new(41, "Playlist").key("L").checked(self.show_list), Item::new(42, "Show Info").key("I").checked(self.show_info), Item::new(43, "Subtitles").key("S"), Item::sep(), Item::new(44, "Save a Picture").key("C"), Item::sep(), Item::new(46, "Record").checked(self.look == Look::Record), Item::new(47, "Plain view").key("V").checked(self.look == Look::Plain)]),
         ]
     }
 
@@ -520,12 +642,9 @@ impl App for Player {
             42 => Key::Char('i'),
             43 => Key::Char('s'),
             44 => Key::Char('c'),
-            45 | 46 | 47 => {
-                self.look = match id {
-                    45 => Look::Cassette,
-                    46 => Look::Record,
-                    _ => Look::Plain,
-                };
+            48 => Key::Char('b'),
+            46 | 47 => {
+                self.look = if id == 46 { Look::Record } else { Look::Plain };
                 host.redraw = true;
                 return;
             }
@@ -568,14 +687,13 @@ impl App for Player {
                 self.list_target = 0.0;
             }
             Key::Char('i') => self.show_info = !self.show_info,
+            Key::Char('b') => self.mode = if self.mode == Mode::Library { Mode::Player } else { Mode::Library },
             Key::Char('v') => {
                 self.look = match self.look {
-                    Look::Cassette => Look::Record,
                     Look::Record => Look::Plain,
-                    Look::Plain => Look::Cassette,
+                    Look::Plain => Look::Record,
                 };
                 self.say(match self.look {
-                    Look::Cassette => tr("Cassette"),
                     Look::Record => tr("Record"),
                     Look::Plain => tr("Plain view"),
                 }.into_owned());
@@ -606,6 +724,14 @@ impl App for Player {
         let scale = host.scale.max(1.0);
         let resizing = chrome::resize_borders(ui, host, size);
         self.sync();
+        if self.lib.poll() {
+            host.redraw = true;
+        }
+        if self.mode == Mode::Library {
+            self.draw_library(ui, size, host);
+            self.keep_ticking();
+            return;
+        }
         if (ui.mouse[0] - self.last_mouse[0]).abs() + (ui.mouse[1] - self.last_mouse[1]).abs() > 0.5 || ui.click {
             self.last_mouse = ui.mouse;
             self.touch();
@@ -630,11 +756,9 @@ impl App for Player {
             self.render([vw, h], scale);
         }
         let deck = look.is_some();
-        self.cassette_live = false;
-        match look {
-            Some(Look::Cassette) => self.draw_cassette(ui, vw, h, scale),
-            Some(Look::Record) => self.draw_record(ui, vw, h, scale),
-            _ => {}
+        self.spinning = false;
+        if look == Some(Look::Record) {
+            self.draw_record(ui, vw, h, scale);
         }
 
         // ---- the picture
@@ -644,7 +768,7 @@ impl App for Player {
         let state_msg = if let Some(e) = &self.error {
             Some((e.clone(), true))
         } else if self.mpv.is_some() && !self.playing_media() && self.args.is_empty() {
-            Some((tr("Nothing to play. Open a file or a link: memrium_player <file | url> …").into_owned(), false))
+            Some((tr("Nothing to play. Open a file or a link: memrium_endorphin <file | url> …").into_owned(), false))
         } else {
             None
         };
@@ -683,13 +807,16 @@ impl App for Player {
         }
 
         // ---- the controls
-        if ui_a > 0.01 && self.playing_media() && !deck {
+        // (the record look has the same bar; its title is under the record, so the top of the window stays clear)
+        if ui_a > 0.01 && self.playing_media() {
             // a dark veil under the buttons and over the title, fading in steps
             // thin steps of whole pixels that get darker towards the edge, so they read as a smooth gradient
             for i in 0..25 {
                 let t = i as f32 / 24.0;
-                ui.fill([0.0, (h - 168.0).round() + 6.0 * i as f32, vw, 6.0], 0.0, [0.0; 3], 0.74 * t * t * ui_a);
+                ui.fill([0.0, (h - 168.0).round() + 6.0 * i as f32, vw, 6.0], 0.0, [0.0; 3], if deck { 0.5 } else { 0.74 } * t * t * ui_a);
             }
+        }
+        if ui_a > 0.01 && self.playing_media() && !deck {
             for i in 0..10 {
                 let t = 1.0 - i as f32 / 10.0;
                 ui.fill([0.0, 7.0 * i as f32, vw, 7.0], 0.0, [0.0; 3], 0.58 * t * t * ui_a);
@@ -701,7 +828,8 @@ impl App for Player {
             if self.playlist.len() > 1 {
                 ui.text_raw(if mac { vw - 22.0 } else { vw - 170.0 }, 30.0, &format!("{} / {}", self.plpos + 1, self.playlist.len()), 13.0, false, [1.0; 3], 0.7 * ui_a, Align::Right);
             }
-
+        }
+        if ui_a > 0.01 && self.playing_media() {
             self.seek_row(ui, 24.0, vw - 24.0, h - 96.0, ui_a);
 
             // buttons, on a pill of glass that floats a little above the bottom edge, over the picture
@@ -736,6 +864,11 @@ impl App for Player {
             // the title between the two groups, when there is room
             // the right-hand group, from the edge inwards
             let mut x = vw - 38.0;
+            if icon_button(ui, x, cy, "library", 19.0, ui_a, false) {
+                self.mode = Mode::Library;
+                host.redraw = true;
+            }
+            x -= 42.0;
             if icon_button(ui, x, cy, if self.fullscreen { "minimize-2" } else { "maximize-2" }, 19.0, ui_a, false) {
                 self.toggle_fullscreen(host);
             }
@@ -775,7 +908,7 @@ impl App for Player {
             }
             let title_x0 = 330.0;
             let title_x1 = x - 40.0;
-            if title_x1 - title_x0 > 140.0 {
+            if title_x1 - title_x0 > 140.0 && !deck {
                 let t = fit(ui, &self.media_title, 13.0, false, title_x1 - title_x0);
                 ui.text_raw((title_x0 + title_x1) / 2.0, cy + 4.5, &t, 13.0, false, [1.0; 3], 0.6 * ui_a, Align::Center);
             }
@@ -856,7 +989,7 @@ impl App for Player {
         }
 
         self.keep_ticking();
-        let title = if self.media_title.is_empty() { tr("Player").into_owned() } else { format!("{} - {}", self.media_title, tr("Player")) };
+        let title = if self.media_title.is_empty() { "Endorphin".to_string() } else { format!("{} - Endorphin", self.media_title) };
         if title != self.title {
             host.title = Some(title.clone());
             self.title = title;
@@ -866,7 +999,7 @@ impl App for Player {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
-    app::run(Config::new("Memrium Player", "memrium-player").size(1100, 660).min_size(560, 360).decorations(Decorations::Client), Player::new(args));
+    app::run(Config::new("Memrium Endorphin", "memrium-endorphin").size(1100, 660).min_size(560, 360).decorations(Decorations::Client), Player::new(args));
 }
 
 #[cfg(test)]
