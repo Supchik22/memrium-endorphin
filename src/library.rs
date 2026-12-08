@@ -464,7 +464,7 @@ impl Library {
         if round_button(ui, cx - 58.0, cy, "skip-back", Round::ink(36.0).glyph(18.0)) {
             acts.push(Act::Prev);
         }
-        if jelly_button(ui, cx, cy, 46.0, now.paused || !now.playing, 1.0) {
+        if widgets::jelly_button(ui, cx, cy, 46.0, if now.paused || !now.playing { "play" } else { "pause" }, None, 1.0) {
             acts.push(Act::Toggle);
         }
         if round_button(ui, cx + 58.0, cy, "skip-forward", Round::ink(36.0).glyph(18.0)) {
@@ -513,40 +513,6 @@ impl Library {
 }
 
 /// A cover in a square (its corners are rounded in the picture itself), or the accent tile with a note without one.
-/// The plate of Endorphin's icon, round and with nothing on it (`examples/jelly_disc.rs` renders it with the icon
-/// renderer): the play button's jelly. The disc fills this share of the picture; the rest is its shadow.
-const DISC_SHARE: f32 = 0.92;
-
-fn disc() -> std::sync::Arc<chebrium::picture::Pic> {
-    static DISC: std::sync::OnceLock<std::sync::Arc<chebrium::picture::Pic>> = std::sync::OnceLock::new();
-    DISC.get_or_init(|| {
-        let img = image::load_from_memory(include_bytes!("play_disc.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
-        std::sync::Arc::new(chebrium::picture::Pic::from_rgba(img.width(), img.height(), img.as_raw()))
-    })
-    .clone()
-}
-
-/// The play / pause button: a coloured jelly disc `d` across, centred on (`cx`, `cy`), that swells a little under the
-/// pointer and gives when pressed. `paused` shows the play triangle; it fades with `alpha` (and below 0.3 takes no
-/// presses). True when it was pressed.
-pub fn jelly_button(ui: &mut Ui<'_>, cx: f32, cy: f32, d: f32, paused: bool, alpha: f32) -> bool {
-    let r = [cx - d / 2.0, cy - d / 2.0, d, d];
-    let hov = alpha > 0.3 && ui.hit(r);
-    let pressed = hov && ui.held;
-    let key = 0x7e11_0000 ^ ((cx as u64) << 12) ^ cy as u64;
-    let k = ui.ease(key, if pressed { 0.90 } else if hov { 1.07 } else { 1.0 }, 16.0);
-    let side = d * k / DISC_SHARE;
-    let pic = disc();
-    let (w, h) = (pic.w as f32, pic.h as f32);
-    ui.picture([cx - side / 2.0, cy - side / 2.0 + d * 0.02, side, side], &pic, [0.0, 0.0, w, h], alpha);
-    let g = d * 0.46 * k;
-    ui.glyph(cx + if paused { g * 0.07 } else { 0.0 }, cy, g, if paused { "play" } else { "pause" }, [1.0; 3], alpha);
-    if hov {
-        ui.want_cursor(chebrium::ui::Cursor::Pointer);
-    }
-    hov && ui.click
-}
-
 /// Three bars dancing in `r` while the song plays; still and low when it pauses (they settle, then stop).
 pub fn dancing_bars(ui: &mut Ui<'_>, r: [f32; 4], colour: [f32; 3], playing: bool) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

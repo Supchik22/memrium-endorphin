@@ -845,7 +845,7 @@ impl App for Player {
                 self.cmd(&["playlist-prev"]);
             }
             // the big play / pause button
-            if library::jelly_button(ui, 89.0, cy, 46.0, self.paused, ui_a) {
+            if widgets::jelly_button(ui, 89.0, cy, 46.0, if self.paused { "play" } else { "pause" }, None, ui_a) {
                 self.toggle_pause();
             }
             if icon_button(ui, 138.0, cy, "skip-forward", 20.0, ui_a, false) {
