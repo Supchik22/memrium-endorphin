@@ -845,12 +845,7 @@ impl App for Player {
                 self.cmd(&["playlist-prev"]);
             }
             // the big play / pause button
-            let pr = [66.0, cy - 23.0, 46.0, 46.0];
-            let phov = ui.hit(pr) && ui_a > 0.3;
-            let pw = ui.ease(K_VOL + 10, if phov { 1.0 } else { 0.0 }, 22.0);
-            ui.fill(pr, 23.0, ui.accent, (0.85 + 0.15 * pw) * ui_a);
-            ui.glyph(pr[0] + 23.0 + if self.paused { 1.5 } else { 0.0 }, cy, 22.0, if self.paused { "play" } else { "pause" }, [1.0; 3], ui_a);
-            if ui.click && phov {
+            if library::jelly_button(ui, 89.0, cy, 46.0, self.paused, ui_a) {
                 self.toggle_pause();
             }
             if icon_button(ui, 138.0, cy, "skip-forward", 20.0, ui_a, false) {
