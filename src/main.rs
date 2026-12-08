@@ -429,7 +429,7 @@ impl Player {
             volume: if self.muted { 0.0 } else { self.volume as f32 / 100.0 },
             looping: self.looping,
         };
-        let acts = self.lib.draw(ui, size, &now);
+        let acts = self.lib.draw(ui, size, &now, chebrium::chrome::button_room(host)[1]);
         for act in acts {
             host.redraw = true;
             match act {

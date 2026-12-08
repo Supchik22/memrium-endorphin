@@ -260,7 +260,8 @@ impl Library {
         self.shuffle
     }
 
-    pub fn draw(&mut self, ui: &mut Ui<'_>, size: [f32; 2], now: &Now<'_>) -> Vec<Act> {
+    /// `room`: how much of the title row's right end the window's buttons take (KDE, GNOME and Windows put them there).
+    pub fn draw(&mut self, ui: &mut Ui<'_>, size: [f32; 2], now: &Now<'_>, room: f32) -> Vec<Act> {
         let mut acts = Vec::new();
         let [w, h] = size;
         let ink = ui.ink;
@@ -296,10 +297,10 @@ impl Library {
         let list = [sx, TOP_H, w - sx, h - TOP_H - BAR_H - 12.0];
         let mut used = false;
         if self.view == View::Stats {
-            used |= self.stats.toolbar(ui, [w - 300.0, 12.0, 276.0, 32.0]);
+            used |= self.stats.toolbar(ui, [w - room - 300.0, 12.0, 276.0, 32.0]);
             self.stats.draw(ui, list, &self.dir, &self.tracks, &mut self.covers);
         } else {
-            used |= self.draw_list(ui, list, now, &mut acts);
+            used |= self.draw_list(ui, list, now, room, &mut acts);
         }
         self.draw_bar(ui, size, now, &mut acts);
         let _ = used;
@@ -321,10 +322,11 @@ impl Library {
     }
 
     /// The search field and the list of tracks. True when the pointer is on something of it.
-    fn draw_list(&mut self, ui: &mut Ui<'_>, list: [f32; 4], now: &Now<'_>, acts: &mut Vec<Act>) -> bool {
+    fn draw_list(&mut self, ui: &mut Ui<'_>, list: [f32; 4], now: &Now<'_>, room: f32, acts: &mut Vec<Act>) -> bool {
         let ink = ui.ink;
         let w = list[0] + list[2];
-        let field = [w - 232.0, 12.0, 208.0, 32.0];
+        // (clear of the window's buttons when they sit at the right)
+        let field = [w - room - 232.0, 12.0, 208.0, 32.0];
         ui.fill(field, 16.0, ink, 0.065);
         ui.glyph(field[0] + 18.0, field[1] + 16.0, 14.0, "search", ink, 0.5);
         let inner = [field[0] + 34.0, field[1], field[2] - 44.0, field[3]];
