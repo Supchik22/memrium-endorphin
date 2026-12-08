@@ -260,8 +260,9 @@ impl Library {
         self.shuffle
     }
 
-    /// `room`: how much of the title row's right end the window's buttons take (KDE, GNOME and Windows put them there).
-    pub fn draw(&mut self, ui: &mut Ui<'_>, size: [f32; 2], now: &Now<'_>, room: f32) -> Vec<Act> {
+    /// `room`: how much of the title row's right end the window's buttons take (KDE, GNOME and Windows put them there);
+    /// `edge`: how far in from the right the outermost of them is centred (the list's scroll bar stands under it).
+    pub fn draw(&mut self, ui: &mut Ui<'_>, size: [f32; 2], now: &Now<'_>, room: f32, edge: f32) -> Vec<Act> {
         let mut acts = Vec::new();
         let [w, h] = size;
         let ink = ui.ink;
@@ -300,7 +301,7 @@ impl Library {
             used |= self.stats.toolbar(ui, [w - room - 300.0, 12.0, 276.0, 32.0]);
             self.stats.draw(ui, list, &self.dir, &self.tracks, &mut self.covers);
         } else {
-            used |= self.draw_list(ui, list, now, room, &mut acts);
+            used |= self.draw_list(ui, list, now, room, edge, &mut acts);
         }
         self.draw_bar(ui, size, now, &mut acts);
         let _ = used;
@@ -322,7 +323,7 @@ impl Library {
     }
 
     /// The search field and the list of tracks. True when the pointer is on something of it.
-    fn draw_list(&mut self, ui: &mut Ui<'_>, list: [f32; 4], now: &Now<'_>, room: f32, acts: &mut Vec<Act>) -> bool {
+    fn draw_list(&mut self, ui: &mut Ui<'_>, list: [f32; 4], now: &Now<'_>, room: f32, edge: f32, acts: &mut Vec<Act>) -> bool {
         let ink = ui.ink;
         let w = list[0] + list[2];
         // (clear of the window's buttons when they sit at the right)
@@ -347,7 +348,10 @@ impl Library {
             ui.text(list[0] + list[2] / 2.0, list[1] + 120.0, "Drop a folder with music here", 14.0, false, ink, 0.45, Align::Center);
         }
         let content = self.content_h();
-        let area = widgets::scroll_area(ui, list, content, &mut self.scroll);
+        // the scroll bar under the window's outermost button (a scroll area's thumb is centred 5 px in from its right end;
+        // the rows end 24 px in, so a narrower area cuts none of them)
+        let scrolled = [list[0], list[1], list[2] - (edge - 5.0).clamp(0.0, 24.0), list[3]];
+        let area = widgets::scroll_area(ui, scrolled, content, &mut self.scroll);
         let mut y = 0.0;
         let mut play = None;
         for i in 0..self.rows.len() {
