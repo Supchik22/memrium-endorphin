@@ -154,7 +154,8 @@ impl StatsPage {
         let mut artists: Vec<&(String, stats::Total)> = rep.artists.iter().collect();
         artists.sort_by(|a, b| b.1.played_ms.cmp(&a.1.played_ms).then_with(|| a.0.cmp(&b.0)));
         let lists_h = 52.0 + 10.0 * 44.0;
-        let content = 70.0 + if is_year { 64.0 } else { 0.0 } + 96.0 + 210.0 + lists_h;
+        // (and room under it for the player bar, which lies over the page)
+        let content = 70.0 + if is_year { 64.0 } else { 0.0 } + 96.0 + 210.0 + lists_h + 96.0;
         let sc = widgets::scroll_area(ui, area, content, &mut self.scroll);
         let mut y = 0.0;
         let x = x0 + pad;

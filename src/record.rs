@@ -260,7 +260,8 @@ impl Player {
     /// controls is drawn over it as for any other music).
     pub(super) fn draw_record(&mut self, ui: &mut Ui<'_>, vw: f32, h: f32, scale: f32) {
         let g = geometry(vw, h, scale);
-        let accent = ui.accent;
+        // (not flowing: the record's layers are painted anew for every colour)
+        let accent = self.lib.cover_colour(ui.accent, &self.cur_path);
         let tint = accent;
 
         // the turn: 33 1/3 turns a minute while it plays

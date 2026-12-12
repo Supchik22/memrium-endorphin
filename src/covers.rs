@@ -14,7 +14,8 @@ pub const SIDE: u32 = 160;
 
 enum Slot {
     Asked,
-    Done(Option<Arc<Pic>>),
+    /// the picture and the colour it gives the play button
+    Done(Option<(Arc<Pic>, Option<[f32; 3]>)>),
 }
 
 pub struct Covers {
@@ -83,6 +84,12 @@ fn load(key: &str, path: &Path) -> Option<Vec<u8>> {
     Some(px)
 }
 
+/// The cached cover for `key` as straight RGBA `side` across, for the picture under a dragged song.
+pub fn drag_picture(key: &str, side: u32) -> Option<Vec<u8>> {
+    let img = image::open(cache_file(key)).ok()?;
+    Some(img.resize_exact(side, side, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
+}
+
 impl Covers {
     pub fn new() -> Covers {
         Covers { slots: HashMap::new(), ask: None, done: None }
@@ -94,6 +101,7 @@ impl Covers {
         std::thread::spawn(move || {
             for (key, path) in asked {
                 let px = load(&key, &path);
+                eprintln!("covers: loaded {:?} ({})", key.replace('\u{1}', " / "), if px.is_some() { "found" } else { "none" });
                 if tell.send((key, px)).is_err() {
                     break;
                 }
@@ -107,10 +115,11 @@ impl Covers {
     /// The cover for `key` if it is ready; asks for it (from the file at `path`) the first time.
     pub fn get(&mut self, key: &str, path: &Path) -> Option<Arc<Pic>> {
         match self.slots.get(key) {
-            Some(Slot::Done(pic)) => pic.clone(),
+            Some(Slot::Done(got)) => got.as_ref().map(|(pic, _)| pic.clone()),
             Some(Slot::Asked) => None,
             None => {
                 if let Some(ask) = &self.ask {
+                    eprintln!("covers: asked for {:?}", key.replace('\u{1}', " / "));
                     if ask.send((key.to_string(), path.to_path_buf())).is_ok() {
                         self.slots.insert(key.to_string(), Slot::Asked);
                     }
@@ -120,13 +129,25 @@ impl Covers {
         }
     }
 
+    /// The colour of the cover for `key`, once [`Covers::get`] has it.
+    pub fn tone(&self, key: &str) -> Option<[f32; 3]> {
+        match self.slots.get(key) {
+            Some(Slot::Done(Some((_, tone)))) => *tone,
+            _ => None,
+        }
+    }
+
     /// Takes in what the thread finished. True when something new is ready to be drawn.
     pub fn poll(&mut self) -> bool {
         let mut any = false;
         if let Some(done) = &self.done {
             for (key, px) in done.try_iter() {
-                let pic = px.map(|px| Arc::new(Pic::from_rgba(SIDE, SIDE, &px)));
+                let pic = px.map(|px| {
+                    let tone = music_core::tone::tone(&px).map(|c| c.map(|x| x as f32 / 255.0));
+                    (Arc::new(Pic::from_rgba(SIDE, SIDE, &px)), tone)
+                });
                 any |= pic.is_some();
+                eprintln!("covers: taken in {:?}, redraw={}", key.replace('\u{1}', " / "), pic.is_some());
                 self.slots.insert(key, Slot::Done(pic));
             }
         }

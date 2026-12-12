@@ -17,3 +17,6 @@ music-core = { git = "https://github.com/Supchik22/memrium-music" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico"] }
 libloading = "0.8"
 libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+serde_json = "1"

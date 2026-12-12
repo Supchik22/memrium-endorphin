@@ -12,6 +12,7 @@ use chebrium::draw::Align;
 use chebrium::ui::Ui;
 use chebrium::widgets::{self, fit, round_button, Round};
 use crate::covers::{self, Covers};
+use crate::settings::Settings;
 use crate::stats::StatsPage;
 use music_core::library::{self, Track};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,10 @@ pub enum Act {
     Volume(f32),
     /// leave the library for the record / video view
     Open,
+    /// open the settings window
+    Settings,
+    /// a song is being pulled out of the window: its file and the key of its cover
+    Drag(PathBuf, String),
 }
 
 pub fn data_dir() -> PathBuf {
@@ -112,6 +117,9 @@ fn clock(ms: u64) -> String {
 }
 
 pub struct Library {
+    /// a press on a song, that becomes a drag if the pointer goes away with it: where, which file, its cover
+    press: Option<([f32; 2], PathBuf, String)>,
+    pub settings: Settings,
     dir: PathBuf,
     tracks: Vec<Track>,
     view: View,
@@ -132,6 +140,8 @@ impl Library {
         let dir = data_dir();
         let tracks = library::load(&dir);
         let mut l = Library {
+            press: None,
+            settings: Settings::load(&dir),
             dir,
             tracks,
             view: View::Songs,
@@ -163,7 +173,7 @@ impl Library {
         self.tracks.is_empty()
     }
 
-    fn rescan(&mut self) {
+    pub fn rescan(&mut self) {
         if self.scanning {
             return;
         }
@@ -205,16 +215,40 @@ impl Library {
                 all.push(d.clone());
             }
         }
+        self.write_folders(&all);
+        true
+    }
+
+    pub fn save_settings(&self) {
+        self.settings.save(&self.dir);
+    }
+
+    pub fn music_folders(&self) -> Vec<PathBuf> {
+        folders(&self.dir)
+    }
+
+    /// Take a folder out of the library (its files stay where they are).
+    pub fn remove_folder(&mut self, at: usize) {
+        let mut all = folders(&self.dir);
+        // the last one stays: with none listed ~/Music would come back by itself
+        if at >= all.len() || all.len() < 2 {
+            return;
+        }
+        all.remove(at);
+        self.write_folders(&all);
+    }
+
+    fn write_folders(&mut self, all: &[PathBuf]) {
         let text: String = all.iter().map(|p| format!("{}\n", p.display())).collect();
         let _ = std::fs::create_dir_all(&self.dir);
         let _ = std::fs::write(self.dir.join("folders"), text);
         self.rescan();
-        true
     }
 
     fn rebuild(&mut self) {
-        let q = self.search.trim().to_lowercase();
-        let hit = |t: &Track| q.is_empty() || [&t.title, &t.artist, &t.album].iter().any(|f| f.to_lowercase().contains(&q));
+        // (across the alphabets: "kadanov" finds "Каданов")
+        let finder = chebrium::find::Finder::new(&self.search);
+        let hit = |t: &Track| finder.is_empty() || finder.matches(&format!("{} {} {}", t.title, t.artist, t.album));
         self.rows.clear();
         match self.view {
             View::Songs => {
@@ -269,6 +303,10 @@ impl Library {
         let dark = ui.dark;
         let paper: [f32; 3] = if dark { ink } else { [1.0; 3] };
 
+        // by day the sheet right of the sidebar is the same soft grey as in Notes
+        if !dark {
+            ui.fill([SIDE_W + 16.0, 0.0, w - SIDE_W - 16.0, h], 0.0, [0.915, 0.918, 0.928], 0.86);
+        }
         // the sidebar: a floating panel the window's buttons sit on
         let side = [8.0, 8.0, SIDE_W, h - 16.0];
         ui.fill(side, 18.0, paper, if dark { 0.06 } else { 0.42 });
@@ -285,6 +323,10 @@ impl Library {
         }
         let status = if self.scanning { "Looking for music...".to_string() } else { format!("{} tracks", self.tracks.len()) };
         ui.text(28.0, h - 28.0, &status, 11.5, false, ink, 0.5, Align::Left);
+        let gear = [SIDE_W - 22.0, h - 32.0];
+        if round_button(ui, gear[0], gear[1], "settings", Round::ink(30.0).glyph(16.0)) {
+            acts.push(Act::Settings);
+        }
 
         // the sheet: toolbar, list, player bar
         let sx = SIDE_W + 16.0;
@@ -295,7 +337,9 @@ impl Library {
             View::Stats => "Statistics",
         };
         ui.text(sx + 24.0, 36.0, title, 17.0, true, ink, 1.0, Align::Left);
-        let list = [sx, TOP_H, w - sx, h - TOP_H - BAR_H - 12.0];
+        // the list runs to the bottom of the window and shows through the glass of the player bar
+        // (without the glass the list stops above the bar)
+        let list = [sx, TOP_H, w - sx, h - TOP_H - if self.settings.glass_bar { 0.0 } else { BAR_H + 12.0 }];
         let mut used = false;
         if self.view == View::Stats {
             used |= self.stats.toolbar(ui, [w - room - 300.0, 12.0, 276.0, 32.0]);
@@ -347,7 +391,10 @@ impl Library {
         if self.rows.is_empty() && !self.scanning {
             ui.text(list[0] + list[2] / 2.0, list[1] + 120.0, "Drop a folder with music here", 14.0, false, ink, 0.45, Align::Center);
         }
-        let content = self.content_h();
+        // (room to bring the last rows up from under the player bar)
+        let glass = self.settings.glass_bar;
+        let content = self.content_h() + if glass { BAR_H + 12.0 } else { 0.0 };
+        let under_bar = glass && ui.mouse[1] >= list[1] + list[3] - BAR_H - 8.0 && ui.mouse[0] >= list[0] + 12.0;
         // the scroll bar under the window's outermost button (a scroll area's thumb is centred 5 px in from its right end;
         // the rows end 24 px in, so a narrower area cuts none of them)
         let scrolled = [list[0], list[1], list[2] - (edge - 5.0).clamp(0.0, 24.0), list[3]];
@@ -387,8 +434,9 @@ impl Library {
                 Row::Track(ti) => {
                     let t = &self.tracks[*ti];
                     // the songs list shows each one's cover where the albums show a track number
-                    let pic = (self.view == View::Songs).then(|| self.covers.get(&covers::key(&t.artist, &t.album, &t.path), &t.path)).flatten();
-                    let hov = area.hit(ui, r);
+                    let covered = self.settings.covers;
+                    let pic = (self.view == View::Songs && covered).then(|| self.covers.get(&covers::key(&t.artist, &t.album, &t.path), &t.path)).flatten();
+                    let hov = area.hit(ui, r) && !under_bar;
                     let is_now = now.playing && now.path == t.path.to_string_lossy();
                     widgets::list_row(ui, r, 10.0, 100_000 + i as u64, hov, false);
                     if is_now {
@@ -418,10 +466,20 @@ impl Library {
                     if hov && ui.double {
                         play = Some(i);
                     }
+                    if hov && ui.click {
+                        self.press = Some((ui.mouse, t.path.clone(), covers::key(&t.artist, &t.album, &t.path)));
+                    }
                 }
             }
         }
         area.end(ui);
+        if !ui.held {
+            self.press = None;
+        } else if self.press.as_ref().is_some_and(|p| (ui.mouse[0] - p.0[0]).hypot(ui.mouse[1] - p.0[1]) > 8.0) {
+            if let Some((_, path, cover)) = self.press.take() {
+                acts.push(Act::Drag(path, cover));
+            }
+        }
         if let Some(i) = play {
             // the list from the clicked track on, in the order shown
             let all: Vec<PathBuf> = self.rows.iter().filter_map(|r| if let Row::Track(t) = r { Some(self.tracks[*t].path.clone()) } else { None }).collect();
@@ -437,7 +495,15 @@ impl Library {
         let ink = ui.ink;
         let sx = SIDE_W + 16.0;
         let bar = [sx + 12.0, h - BAR_H - 8.0, w - sx - 24.0, BAR_H];
-        ui.fill(bar, 22.0, ink, 0.07);
+        if self.settings.glass_bar {
+            // frosted glass over the list, with a veil so that its own words stay readable
+            if !ui.bare_glass(bar, 22.0, 1.0) {
+                ui.glass(bar, 22.0, 1.0);
+            }
+            ui.fill(bar, 22.0, if ui.dark { [0.0; 3] } else { [1.0; 3] }, if ui.dark { 0.2 } else { 0.3 });
+        } else {
+            ui.fill(bar, 22.0, ink, 0.07);
+        }
         let tile = [bar[0] + 14.0, bar[1] + 14.0, 56.0, 56.0];
         let playing_cover = if now.playing {
             let path = PathBuf::from(now.path);
@@ -470,7 +536,8 @@ impl Library {
         if round_button(ui, cx - 58.0, cy, "skip-back", Round::ink(36.0).glyph(18.0)) {
             acts.push(Act::Prev);
         }
-        if widgets::jelly_button(ui, cx, cy, 46.0, if now.paused || !now.playing { "play" } else { "pause" }, None, 1.0) {
+        let colour = self.flowing_colour(ui, if now.playing { now.path } else { "" });
+        if widgets::jelly_button(ui, cx, cy, 46.0, if now.paused || !now.playing { "play" } else { "pause" }, Some(colour), 1.0) {
             acts.push(Act::Toggle);
         }
         if round_button(ui, cx + 58.0, cy, "skip-forward", Round::ink(36.0).glyph(18.0)) {
@@ -484,7 +551,7 @@ impl Library {
         let mut frac = self.seeking.unwrap_or(if len > 0 { now.pos_ms as f32 / len as f32 } else { 0.0 });
         ui.text(line[0] - 10.0, line[1] + 5.0, &clock((frac * len as f32) as u64), 11.0, false, ink, 0.55, Align::Right);
         ui.text(line[0] + line[2] + 10.0, line[1] + 5.0, &clock(len), 11.0, false, ink, 0.55, Align::Left);
-        let seek = widgets::wave_bar(ui, line, &mut frac, 1.0, None, ink, now.playing && !now.paused);
+        let seek = widgets::wave_bar(ui, line, &mut frac, 1.0, Some(colour), ink, now.playing && !now.paused);
         if seek.dragging {
             self.seeking = Some(frac);
         } else if let Some(f) = self.seeking.take() {
@@ -496,7 +563,8 @@ impl Library {
         let mut vol = (now.volume / 1.3).clamp(0.0, 1.0);
         ui.glyph(vx - 14.0, bar[1] + 42.0, 15.0, if vol < 0.01 { "volume-x" } else { "volume-2" }, ink, 0.6);
         let before = vol;
-        ui.slider_bare([vx, bar[1] + 40.0, 110.0, 4.0], &mut vol, 0.0, 1.0);
+        // a wave, as the seek line has: the louder, the higher
+        ui.place("volume", chebrium::design::Variant::Wave, |ui| ui.slider_bare([vx, bar[1] + 40.0, 110.0, 4.0], &mut vol, 0.0, 1.0));
         if (vol - before).abs() > 1e-4 {
             acts.push(Act::Volume(vol * 1.3));
         }
@@ -510,6 +578,23 @@ impl Library {
         let p = PathBuf::from(path);
         let (artist, album) = self.find(path).map(|t| (t.artist.clone(), t.album.clone())).unwrap_or_default();
         self.covers.get(&covers::key(&artist, &album, &p), &p)
+    }
+
+    /// The colour of the player for the song at `path`: its cover's when the settings ask for that, else (or while there
+    /// is none) `accent`.
+    pub fn cover_colour(&mut self, accent: [f32; 3], path: &str) -> [f32; 3] {
+        if !self.settings.cover_button || self.cover_of(path).is_none() {
+            return accent;
+        }
+        let p = PathBuf::from(path);
+        let (artist, album) = self.find(path).map(|t| (t.artist.clone(), t.album.clone())).unwrap_or_default();
+        self.covers.tone(&covers::key(&artist, &album, &p)).unwrap_or(accent)
+    }
+
+    /// [`Library::cover_colour`] for the controls: it flows from one song's colour into the next.
+    pub fn flowing_colour(&mut self, ui: &mut Ui<'_>, path: &str) -> [f32; 3] {
+        let want = self.cover_colour(ui.accent, path);
+        std::array::from_fn(|i| ui.ease(0x0e9b_c010 + i as u64, want[i], 7.0))
     }
 
     /// The window's own buttons over the sidebar (the caller adds the title row logic).
