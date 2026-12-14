@@ -9,7 +9,7 @@
 use chebrium::app::{self, Inbox, Outbox, Waker};
 use chebrium::chrome;
 use chebrium::draw::Align;
-use chebrium::ui::Ui;
+use chebrium::ui::{Ui, Field};
 use chebrium::widgets::{self, fit, round_button, Round};
 use crate::covers::{self, Covers};
 use crate::settings::Settings;
@@ -373,13 +373,8 @@ impl Library {
         // (clear of the window's buttons when they sit at the right)
         let field = [w - room - 232.0, 12.0, 208.0, 32.0];
         ui.fill(field, 16.0, ink, 0.065);
-        ui.glyph(field[0] + 18.0, field[1] + 16.0, 14.0, "search", ink, 0.5);
-        let inner = [field[0] + 34.0, field[1], field[2] - 44.0, field[3]];
         let mut typed = self.search.clone();
-        ui.text_field_bare(inner, "search", &mut typed);
-        if self.search.is_empty() && ui.edit_text("search").is_none() {
-            ui.text(inner[0], field[1] + 21.0, "Search", 12.5, false, ink, 0.4, Align::Left);
-        }
+        ui.field([field[0], field[1], field[2] - 10.0, field[3]], "search", &mut typed, Field { icon: Some("search"), hint: "Search", bare: true, ..Field::default() });
         let live = ui.edit_text("search").map(str::to_string).unwrap_or(typed);
         if live != self.search {
             self.search = live;
