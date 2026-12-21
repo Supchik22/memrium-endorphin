@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="icon-dark.png">
+    <img src="icon.png" width="128" height="128" alt="Memrium Endorphin">
+  </picture>
+</p>
+
 # Memrium Endorphin
 
 The desktop's music player: plays through mpv, keeps a library and a listening journal (from [memrium-music](https://github.com/Supchik22/memrium-music)). It was called memrium-player before.
