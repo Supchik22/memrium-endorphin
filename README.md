@@ -1,8 +1,7 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="icon-dark.png">
-    <img src="icon.png" width="128" height="128" alt="Memrium Endorphin">
-  </picture>
+  <img src="icon.png" width="128" height="128" alt="Memrium Endorphin, light icon">
+  &nbsp;&nbsp;
+  <img src="icon-dark.png" width="128" height="128" alt="Memrium Endorphin, dark icon">
 </p>
 
 # Memrium Endorphin
