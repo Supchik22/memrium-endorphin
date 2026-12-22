@@ -325,7 +325,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "chebrium"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/chebrium#8df6878f3606c1ca4dc6d8821be4db6da7e2c25e"
+source = "git+https://github.com/Supchik22/chebrium#0de9ff66e3ee4bc535d286a8af256f429026f3b1"
 dependencies = [
  "bytemuck",
  "libc",
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "memrium-markdown"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/chebrium#8df6878f3606c1ca4dc6d8821be4db6da7e2c25e"
+source = "git+https://github.com/Supchik22/chebrium#0de9ff66e3ee4bc535d286a8af256f429026f3b1"
 
 [[package]]
 name = "metal"
@@ -1113,7 +1113,7 @@ dependencies = [
 [[package]]
 name = "music-core"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-music#160c368b9ef0aed227024b12ba4eb7cce30ed8e1"
+source = "git+https://github.com/Supchik22/memrium-music#926d3be70b2c175e5d84ba1723d93bf67c911ab7"
 dependencies = [
  "lofty",
  "serde",
